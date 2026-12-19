@@ -81,7 +81,7 @@ export interface EvaluateKeyPressOptions {
 }
 
 export interface SightKeyEvalResult {
-  status: 'complete' | 'progress' | 'wrong';
+  status: 'complete' | 'progress' | 'reference' | 'wrong';
   correct: boolean;
   nextProgressIndex: number;
   collectedMidis: number[];
@@ -129,7 +129,7 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
     theoryCardId: 'clefs-anchors',
     introTitle: '三个核心地标音',
     introBullets: [
-      '中央 C4：高音谱表下加一线（带一条小短横线）。',
+      '中央 C4：高音谱表下加一线，也是低音谱表上加一线（都带一条小短横线）。',
       '高音 G4：高音谱号螺旋中心包住的第二线。',
       '低音 F3：低音谱号两个小圆点夹住的第四线。',
     ],
@@ -378,7 +378,8 @@ interface SingleNoteSpec {
 }
 
 const L1_POOL: readonly SingleNoteSpec[] = [
-  { pitch: makePitch('C', 4), clef: 'treble', mistakeKey: 'L1-C4', mistakeLabel: '中央 C4（Do）' },
+  { pitch: makePitch('C', 4), clef: 'treble', mistakeKey: 'L1-treble-C4', mistakeLabel: '高音中央 C4（Do）' },
+  { pitch: makePitch('C', 4), clef: 'bass', mistakeKey: 'L1-bass-C4', mistakeLabel: '低音中央 C4（Do）' },
   { pitch: makePitch('G', 4), clef: 'treble', mistakeKey: 'L1-G4', mistakeLabel: '高音 G4（Sol）' },
   { pitch: makePitch('F', 3), clef: 'bass', mistakeKey: 'L1-F3', mistakeLabel: '低音 F3（Fa）' },
 ];
@@ -550,7 +551,23 @@ const L7_POOL: readonly SingleNoteSpec[] = [
     mistakeLabel: 'Bb大调低音还原 E3（♮）',
     promptHint: '注意音符前的还原记号 ♮',
   },
-  // Temporary accidentals (#, b, ♮) in C major
+  {
+    pitch: makePitch('F', 3, 0),
+    clef: 'bass',
+    keySignature: 'G',
+    mistakeKey: 'L7-G-bass-F3nat',
+    mistakeLabel: 'G大调低音还原 F3（♮）',
+    promptHint: '注意音符前的还原记号 ♮',
+  },
+  {
+    pitch: makePitch('B', 3, 0),
+    clef: 'bass',
+    keySignature: 'F',
+    mistakeKey: 'L7-F-bass-B3nat',
+    mistakeLabel: 'F大调低音还原 B3（♮）',
+    promptHint: '注意音符前的还原记号 ♮',
+  },
+  // Temporary accidentals (#, b) in C major
   {
     pitch: makePitch('F', 4, 1),
     clef: 'treble',
@@ -606,22 +623,6 @@ const L7_POOL: readonly SingleNoteSpec[] = [
     keySignature: 'C',
     mistakeKey: 'L7-C-bass-Bb3',
     mistakeLabel: '低音临时降号 Bb3',
-  },
-  {
-    pitch: makePitch('F', 4, 0),
-    clef: 'treble',
-    keySignature: 'C',
-    forceAccidental: 'natural',
-    mistakeKey: 'L7-C-treble-F4nat',
-    mistakeLabel: '还原号 F4（♮）',
-  },
-  {
-    pitch: makePitch('B', 3, 0),
-    clef: 'bass',
-    keySignature: 'C',
-    forceAccidental: 'natural',
-    mistakeKey: 'L7-C-bass-B3nat',
-    mistakeLabel: '低音还原号 B3（♮）',
   },
 ];
 
@@ -1014,6 +1015,14 @@ export function evaluateSightKeyPress(
           status: 'complete',
           correct: true,
           nextProgressIndex: 1,
+          collectedMidis: [],
+        };
+      }
+      if (pressedMidi === anchor.midi) {
+        return {
+          status: 'reference',
+          correct: false,
+          nextProgressIndex: 0,
           collectedMidis: [],
         };
       }

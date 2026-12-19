@@ -1,4 +1,4 @@
-import { Accidental, Letter, Pitch, makePitch, pitchFromMidi } from './pitch';
+import { Accidental, Letter, Pitch, diatonicShift, makePitch } from './pitch';
 
 export type KeySignatureId =
   | 'C'
@@ -36,7 +36,6 @@ export interface KeySignatureInfo {
 
 const SHARP_ORDER: readonly Letter[] = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
 const FLAT_ORDER: readonly Letter[] = ['B', 'E', 'A', 'D', 'G', 'C', 'F'];
-const MAJOR_INTERVALS = [0, 2, 4, 5, 7, 9, 11] as const;
 
 export const CIRCLE_OF_FIFTHS_ORDER: readonly KeySignatureId[] = [
   'C',
@@ -73,22 +72,45 @@ const KEY_SPECS: ReadonlyArray<{
   { id: 'F', rootMidi: 65, fifths: -1, relativeMinor: 'Dm' },
 ];
 
-function buildKeyInfo(spec: (typeof KEY_SPECS)[number]): KeySignatureInfo {
-  const preferFlat = spec.fifths < 0;
-  const accidentals: Array<{ letter: Letter; accidental: Accidental }> = [];
-  if (spec.fifths > 0) {
-    for (let i = 0; i < spec.fifths; i++) {
-      accidentals.push({ letter: SHARP_ORDER[i]!, accidental: 1 });
+function accidentalsForFifths(fifths: number): Array<{ letter: Letter; accidental: Accidental }> {
+  const out: Array<{ letter: Letter; accidental: Accidental }> = [];
+  if (fifths > 0) {
+    for (let i = 0; i < fifths; i++) {
+      out.push({ letter: SHARP_ORDER[i]!, accidental: 1 });
     }
-  } else if (spec.fifths < 0) {
-    for (let i = 0; i < Math.abs(spec.fifths); i++) {
-      accidentals.push({ letter: FLAT_ORDER[i]!, accidental: -1 });
+  } else if (fifths < 0) {
+    for (let i = 0; i < Math.abs(fifths); i++) {
+      out.push({ letter: FLAT_ORDER[i]!, accidental: -1 });
     }
   }
+  return out;
+}
 
-  const baseRoot = spec.rootMidi > 66 ? spec.rootMidi - 12 : spec.rootMidi;
-  const scaleMidis = MAJOR_INTERVALS.map((step) => baseRoot + step);
-  const scaleLabels = scaleMidis.map((m) => pitchFromMidi(m, preferFlat).label);
+function buildDiatonicScale(
+  keyId: KeySignatureId,
+  accidentals: ReadonlyArray<{ letter: Letter; accidental: Accidental }>,
+  startOctave: number,
+): Pitch[] {
+  const lettersOrder: Letter[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+  const rootLetter = keyId[0] as Letter;
+  const startIdx = lettersOrder.indexOf(rootLetter);
+  const out: Pitch[] = [];
+  for (let i = 0; i < 8; i++) {
+    const idx = (startIdx + i) % 7;
+    const octave = startOctave + Math.floor((startIdx + i) / 7);
+    const letter = lettersOrder[idx]!;
+    const acc = accidentals.find((a) => a.letter === letter)?.accidental ?? 0;
+    out.push(makePitch(letter, octave, acc));
+  }
+  return out;
+}
+
+function buildKeyInfo(spec: (typeof KEY_SPECS)[number]): KeySignatureInfo {
+  const accidentals = accidentalsForFifths(spec.fifths);
+  const startOctave = spec.rootMidi > 66 ? 3 : 4;
+  const scalePitches = buildDiatonicScale(spec.id, accidentals, startOctave).slice(0, 7);
+  const scaleMidis = scalePitches.map((p) => p.midi);
+  const scaleLabels = scalePitches.map((p) => p.label);
 
   const chordTemplates: Array<{ degree: number; numeral: string; quality: TriadQuality }> = [
     { degree: 0, numeral: 'I', quality: 'major' },
@@ -149,7 +171,7 @@ export const BEGINNER_INTERVALS: readonly IntervalSpec[] = [
     diatonicDiff: 1,
     nameZh: '大二度',
     shortZh: '二度',
-    visualHintZh: '线到紧挨的间（相邻键）',
+    visualHintZh: '线到紧挨的间，跨 2 个半音（1 个全音）',
   },
   {
     id: 'm3',
@@ -157,7 +179,7 @@ export const BEGINNER_INTERVALS: readonly IntervalSpec[] = [
     diatonicDiff: 2,
     nameZh: '小三度',
     shortZh: '三度',
-    visualHintZh: '线到线或间到间（隔一个白键）',
+    visualHintZh: '线到线或间到间，跨 3 个半音（含 E-F 或 B-C 半音）',
   },
   {
     id: 'M3',
@@ -165,7 +187,7 @@ export const BEGINNER_INTERVALS: readonly IntervalSpec[] = [
     diatonicDiff: 2,
     nameZh: '大三度',
     shortZh: '三度',
-    visualHintZh: '线到线或间到间（隔一个白键）',
+    visualHintZh: '线到线或间到间，跨 4 个半音（两个完整全音）',
   },
   {
     id: 'P4',
@@ -173,7 +195,7 @@ export const BEGINNER_INTERVALS: readonly IntervalSpec[] = [
     diatonicDiff: 3,
     nameZh: '纯四度',
     shortZh: '四度',
-    visualHintZh: '跨 3 步（线到隔一格的间）',
+    visualHintZh: '线到隔一格的间（含 4 个音名 / 跨 5 个半音）',
   },
   {
     id: 'P5',
@@ -181,7 +203,7 @@ export const BEGINNER_INTERVALS: readonly IntervalSpec[] = [
     diatonicDiff: 4,
     nameZh: '纯五度',
     shortZh: '五度',
-    visualHintZh: '自然五指跨度（大拇指到小指）',
+    visualHintZh: '自然五指跨度（大拇指到小指，跨 7 个半音）',
   },
   {
     id: 'P8',
@@ -189,38 +211,37 @@ export const BEGINNER_INTERVALS: readonly IntervalSpec[] = [
     diatonicDiff: 7,
     nameZh: '纯八度',
     shortZh: '八度',
-    visualHintZh: '同名高低音完整跨一个八度',
+    visualHintZh: '同名高低音完整跨一个八度（12 个半音）',
   },
 ];
+
+function spellDiatonicInterval(root: Pitch, diatonicSteps: number, targetMidi: number): Pitch {
+  const natural = diatonicShift(root, diatonicSteps);
+  const diff = targetMidi - natural.midi;
+  const accidental: Accidental = diff >= 1 ? 1 : diff <= -1 ? -1 : 0;
+  return makePitch(natural.letter, natural.octave, accidental);
+}
 
 export function buildTriadPitches(
   root: Pitch,
   quality: 'major' | 'minor',
   inversion: 0 | 1 | 2 = 0,
 ): Pitch[] {
-  const preferFlat = root.accidental === -1 || root.letter === 'F';
-  const thirdInterval = quality === 'major' ? 4 : 3;
-  const rawMidis = [root.midi, root.midi + thirdInterval, root.midi + 7];
+  const thirdSemi = quality === 'major' ? 4 : 3;
+  const third = spellDiatonicInterval(root, 2, root.midi + thirdSemi);
+  const fifth = spellDiatonicInterval(root, 4, root.midi + 7);
+  const notes: Pitch[] = [root, third, fifth];
   if (inversion === 1) {
-    rawMidis[0] = rawMidis[0]! + 12;
+    notes[0] = makePitch(root.letter, root.octave + 1, root.accidental);
   } else if (inversion === 2) {
-    rawMidis[0] = rawMidis[0]! + 12;
-    rawMidis[1] = rawMidis[1]! + 12;
+    notes[0] = makePitch(root.letter, root.octave + 1, root.accidental);
+    notes[1] = makePitch(third.letter, third.octave + 1, third.accidental);
   }
-  rawMidis.sort((a, b) => a - b);
-  return rawMidis.map((m) => pitchFromMidi(m, preferFlat));
+  notes.sort((a, b) => a.midi - b.midi);
+  return notes;
 }
 
 export function diatonicScalePitches(keyId: KeySignatureId, startOctave = 4): Pitch[] {
-  const lettersOrder: Letter[] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
-  const rootLetter = keyId[0] as Letter;
-  const startIdx = lettersOrder.indexOf(rootLetter);
-  const out: Pitch[] = [];
-  for (let i = 0; i < 8; i++) {
-    const idx = (startIdx + i) % 7;
-    const octave = startOctave + Math.floor((startIdx + i) / 7);
-    const letter = lettersOrder[idx]!;
-    out.push(makePitch(letter, octave, accidentalInKey(letter, keyId)));
-  }
-  return out;
+  const info = KEY_SIGNATURES[keyId];
+  return buildDiatonicScale(keyId, info.accidentals, startOctave);
 }

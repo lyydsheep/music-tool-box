@@ -10,7 +10,7 @@ import {
   mapMidiToVisibleKeyboard,
 } from './sightReading';
 import { makePitch } from '../../music/pitch';
-import { BEGINNER_INTERVALS } from '../../music/keys';
+import { BEGINNER_INTERVALS, accidentalInKey } from '../../music/keys';
 import { layoutStaff } from '../../engraving/staffLayout';
 
 function createSeededRng(seed: number): () => number {
@@ -85,15 +85,34 @@ describe('core/engine/generators/sightReading', () => {
   it('generates and evaluates L1 anchors and L2-L5 treble/bass ranges accurately', () => {
     const rng = createSeededRng(101);
 
-    // L1: strictly C4 treble, G4 treble, F3 bass
+    // L1: C4 on both treble & bass clefs, G4 treble, F3 bass
     const l1Set = new Set<string>();
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 40; i++) {
       const q = generateSightQuestion('L1', undefined, rng);
       expect(q.staffMode).toBe('grand');
       const p = q.pitches[0]!;
       l1Set.add(`${q.clef}:${p.name}`);
     }
-    expect(Array.from(l1Set).sort()).toEqual(['bass:F3', 'treble:C4', 'treble:G4']);
+    expect(Array.from(l1Set).sort()).toEqual(['bass:C4', 'bass:F3', 'treble:C4', 'treble:G4']);
+
+    // Bass-clef C4 evaluates accurately in both single-row and dual-row modes
+    const bassC4: SightQuestion = {
+      id: 'L1-test-bass-c4',
+      stageId: 'L1',
+      kind: 'single-note',
+      clef: 'bass',
+      staffMode: 'grand',
+      pitches: [makePitch('C', 4)],
+      targetMidis: [60],
+      mistakeKey: 'L1-bass-C4',
+      mistakeLabel: '低音中央 C4（Do）',
+      theoryCardId: 'clefs-anchors',
+    };
+    expect(evaluateSightKeyPress(bassC4, 60, { dualRowGrandStaff: false }).status).toBe('complete');
+    expect(evaluateSightKeyPress(bassC4, 60, { dualRowGrandStaff: true }).status).toBe('complete');
+    const wrongBassC4 = evaluateSightKeyPress(bassC4, 53, { dualRowGrandStaff: true });
+    expect(wrongBassC4.status).toBe('wrong');
+    expect(wrongBassC4.feedback?.message).toContain('低音上加一线中央 C4');
 
     // L2: treble C4-G4
     const l2Midis = new Set<number>();
@@ -184,12 +203,21 @@ describe('core/engine/generators/sightReading', () => {
     const rng = createSeededRng(2025);
     const seenKeys = new Set<string>();
     const seenClefs = new Set<string>();
+    const seenNaturalCancelKeys = new Set<string>();
 
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 200; i++) {
       const q = generateSightQuestion('L7', undefined, rng);
       seenClefs.add(q.clef);
       if (q.keySignature) seenKeys.add(q.keySignature);
       const target = q.pitches[0]!;
+      // No contextless standalone natural in C major
+      expect(q.forceAccidental).not.toBe('natural');
+      if (target.accidental === 0) {
+        expect(q.keySignature).toBeDefined();
+        expect(q.keySignature).not.toBe('C');
+        expect(accidentalInKey(target.letter, q.keySignature!)).not.toBe(0);
+        seenNaturalCancelKeys.add(q.mistakeKey);
+      }
       // Ensure every L7 note lies inside its clef's 1-octave keyboard
       if (q.clef === 'treble') {
         expect(target.midi).toBeGreaterThanOrEqual(60);
@@ -204,6 +232,10 @@ describe('core/engine/generators/sightReading', () => {
     for (const ks of ['C', 'G', 'F', 'D', 'Bb']) {
       expect(seenKeys.has(ks)).toBe(true);
     }
+    expect(seenNaturalCancelKeys.has('L7-G-treble-F4nat')).toBe(true);
+    expect(seenNaturalCancelKeys.has('L7-G-bass-F3nat')).toBe(true);
+    expect(seenNaturalCancelKeys.has('L7-F-treble-B4nat')).toBe(true);
+    expect(seenNaturalCancelKeys.has('L7-F-bass-B3nat')).toBe(true);
 
     // Key signature G major: F#4 has NO inline sharp, yet pressing white key F4 (65) MUST fail
     const gMajorFSharp: SightQuestion = {
@@ -274,6 +306,31 @@ describe('core/engine/generators/sightReading', () => {
     expect(wrongSharpOnNat.status).toBe('wrong');
     expect(wrongSharpOnNat.feedback?.message).toContain('还原记号');
     expect(evaluateSightKeyPress(gMajorFNat, 65).status).toBe('complete');
+
+    // Natural cancellation in F major bass clef: B3 natural requires 59 and rejects Bb3 (58)
+    const fMajorBassBNat: SightQuestion = {
+      id: 'L7-F-B3nat',
+      stageId: 'L7',
+      kind: 'single-note',
+      clef: 'bass',
+      staffMode: 'bass',
+      keySignature: 'F',
+      pitches: [makePitch('B', 3, 0)],
+      targetMidis: [59],
+      mistakeKey: 'L7-F-bass-B3nat',
+      mistakeLabel: 'F大调低音还原 B3（♮）',
+      theoryCardId: 'accidentals',
+    };
+    const sceneBassNat = layoutStaff({
+      mode: 'bass',
+      keySignature: 'F',
+      notes: [{ pitches: fMajorBassBNat.pitches, clef: 'bass' }],
+    });
+    expect(sceneBassNat.ops.some((op) => op.kind === 'glyph' && op.glyph === 'natural')).toBe(true);
+    const wrongFlatOnNat = evaluateSightKeyPress(fMajorBassBNat, 58);
+    expect(wrongFlatOnNat.status).toBe('wrong');
+    expect(wrongFlatOnNat.feedback?.message).toContain('还原记号');
+    expect(evaluateSightKeyPress(fMajorBassBNat, 59).status).toBe('complete');
   });
 
   it('generates all 6 intervals in INT and evaluates both keyboard tap and interval choice', () => {
@@ -290,9 +347,16 @@ describe('core/engine/generators/sightReading', () => {
       expect(target!.midi).toBeLessThanOrEqual(72);
       seenIds.add(q.interval!.id);
 
-      // Keyboard evaluation
+      // Keyboard evaluation: tapping anchor plays reference without penalty
       expect(evaluateSightKeyPress(q, target!.midi).status).toBe('complete');
-      const wrongKey = evaluateSightKeyPress(q, anchor!.midi);
+      const anchorTap = evaluateSightKeyPress(q, anchor!.midi);
+      expect(anchorTap.status).toBe('reference');
+      expect(anchorTap.correct).toBe(false);
+      expect(anchorTap.feedback).toBeUndefined();
+
+      // Any other non-target, non-anchor key triggers wrong feedback
+      const wrongMidi = anchor!.midi + 1;
+      const wrongKey = evaluateSightKeyPress(q, wrongMidi);
       expect(wrongKey.status).toBe('wrong');
       expect(wrongKey.feedback?.highlightMidis).toEqual([target!.midi]);
 

@@ -21,11 +21,11 @@ export interface AudioEngine {
   setMuted(muted: boolean): void;
   isMuted(): boolean;
   getCurrentTime(): number;
-  playNote(midi: number, options?: { durationSec?: number; velocity?: number; whenSec?: number }): void;
+  playNote(midi: number, options?: { durationSec?: number; velocity?: number; whenSec?: number }): () => void;
   playChord(
     midis: readonly number[],
     options?: { arpeggiateMs?: number; durationSec?: number; velocity?: number; whenSec?: number },
-  ): void;
+  ): () => void;
   playSequence(events: readonly SequenceEvent[]): () => void;
   playClick(accent: ClickAccent, whenSec?: number): void;
   startMetronome(config: MetronomeConfig): () => void;
@@ -34,20 +34,49 @@ export interface AudioEngine {
 
 const SPARSE_SAMPLE_MIDIS = [36, 42, 48, 54, 60, 66, 72, 84] as const;
 
-class WebAudioPianoEngine implements AudioEngine {
+type ContextFactory = () => AudioContext | null;
+
+function defaultContextFactory(): AudioContext | null {
+  const g = globalThis as unknown as {
+    AudioContext?: typeof AudioContext;
+    webkitAudioContext?: typeof AudioContext;
+  };
+  const Ctor = g.AudioContext || g.webkitAudioContext;
+  return Ctor ? new Ctor() : null;
+}
+
+export class WebAudioPianoEngine implements AudioEngine {
   private ctx: AudioContext | null = null;
+  private masterBus: GainNode | null = null;
   private muted = false;
   private sampleBuffers = new Map<number, AudioBuffer>();
   private samplesAttempted = false;
+  private readonly createContext: ContextFactory;
+
+  constructor(createContext: ContextFactory = defaultContextFactory) {
+    this.createContext = createContext;
+  }
 
   private ensureContext(): AudioContext | null {
-    if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const Ctor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!Ctor) return null;
-      this.ctx = new Ctor();
+      this.ctx = this.createContext();
+      if (!this.ctx) return null;
+      const master = this.ctx.createGain();
+      master.gain.value = 0.82;
+      if (typeof this.ctx.createDynamicsCompressor === 'function') {
+        const comp = this.ctx.createDynamicsCompressor();
+        comp.threshold.value = -12;
+        comp.knee.value = 18;
+        comp.ratio.value = 6;
+        comp.attack.value = 0.004;
+        comp.release.value = 0.14;
+        master.connect(comp);
+        comp.connect(this.ctx.destination);
+      } else {
+        master.connect(this.ctx.destination);
+      }
+      this.masterBus = master;
+
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', () => {
           if (document.visibilityState === 'visible' && this.ctx && this.ctx.state === 'suspended') {
@@ -57,6 +86,10 @@ class WebAudioPianoEngine implements AudioEngine {
       }
     }
     return this.ctx;
+  }
+
+  private destinationNode(ctx: AudioContext): AudioNode {
+    return this.masterBus ?? ctx.destination;
   }
 
   unlock(): void {
@@ -69,10 +102,10 @@ class WebAudioPianoEngine implements AudioEngine {
       const silent = ctx.createBuffer(1, 1, 22050);
       const src = ctx.createBufferSource();
       src.buffer = silent;
-      src.connect(ctx.destination);
+      src.connect(this.destinationNode(ctx));
       src.start(0);
     } catch {
-      // Ignore unlock edge cases on headless or restricted contexts.
+      // Ignore unlock edge cases on restricted contexts.
     }
   }
 
@@ -86,7 +119,7 @@ class WebAudioPianoEngine implements AudioEngine {
 
   getCurrentTime(): number {
     const ctx = this.ensureContext();
-    return ctx ? ctx.currentTime : performance.now() / 1000;
+    return ctx ? ctx.currentTime : Date.now() / 1000;
   }
 
   async loadSparseSamples(baseUrl = '/samples'): Promise<boolean> {
@@ -131,17 +164,19 @@ class WebAudioPianoEngine implements AudioEngine {
   playNote(
     midi: number,
     options?: { durationSec?: number; velocity?: number; whenSec?: number },
-  ): void {
-    if (this.muted) return;
+  ): () => void {
+    if (this.muted) return () => {};
     const ctx = this.ensureContext();
-    if (!ctx) return;
+    if (!ctx) return () => {};
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
 
-    const now = options?.whenSec ?? ctx.currentTime + 0.005;
-    const duration = options?.durationSec ?? 0.9;
+    const now = Math.max(ctx.currentTime + 0.004, options?.whenSec ?? ctx.currentTime + 0.005);
+    const registerFactor = Math.max(0.55, Math.min(1.4, 1 - (midi - 60) * 0.015));
+    const duration = Math.max(0.06, (options?.durationSec ?? 0.95) * registerFactor);
     const velocity = Math.min(1, Math.max(0.1, options?.velocity ?? 0.72));
+    const dest = this.destinationNode(ctx);
 
     const sample = this.findNearestSample(midi);
     if (sample) {
@@ -150,85 +185,134 @@ class WebAudioPianoEngine implements AudioEngine {
       src.playbackRate.value = Math.pow(2, (midi - sample.sampleMidi) / 12);
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(velocity * 0.85, now + 0.008);
-      gain.gain.exponentialRampToValueAtTime(0.0008, now + duration + 0.25);
+      gain.gain.linearRampToValueAtTime(velocity * 0.78, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration + 0.16);
+      gain.gain.linearRampToValueAtTime(0, now + duration + 0.2);
       src.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(dest);
       src.start(now);
-      src.stop(now + duration + 0.3);
-      return;
+      src.stop(now + duration + 0.22);
+      return () => {
+        const t = ctx.currentTime;
+        gain.gain.cancelScheduledValues(t);
+        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
+        gain.gain.linearRampToValueAtTime(0, t + 0.018);
+        try {
+          src.stop(t + 0.025);
+        } catch {
+          // Ignore already-stopped source.
+        }
+      };
     }
 
     const freq = midiToFreq(midi);
-    const master = ctx.createGain();
+    const voiceGain = ctx.createGain();
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(Math.min(6200, freq * 8), now);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(420, freq * 2.2), now + duration * 0.85);
+    const startCutoff = Math.min(5800, freq * (5.2 + velocity * 3.8));
+    const endCutoff = Math.max(360, freq * 1.9);
+    filter.frequency.setValueAtTime(startCutoff, now);
+    filter.frequency.exponentialRampToValueAtTime(endCutoff, now + duration * 0.85);
 
-    master.gain.setValueAtTime(0.0001, now);
-    master.gain.linearRampToValueAtTime(velocity * 0.34, now + 0.009);
-    master.gain.exponentialRampToValueAtTime(velocity * 0.14, now + 0.18);
-    master.gain.exponentialRampToValueAtTime(0.0005, now + duration);
+    const peak = velocity * 0.28;
+    const attackEnd = now + 0.008;
+    const kneeTime = now + Math.min(0.18, Math.max(0.03, duration * 0.32));
+    const decayEnd = now + duration;
+    const releaseEnd = decayEnd + 0.035;
 
-    const partials: Array<[number, OscillatorType, number]> = [
-      [1, 'triangle', 1.0],
-      [2, 'sine', 0.42],
-      [3, 'sine', 0.18],
-      [4, 'sine', 0.08],
+    voiceGain.gain.setValueAtTime(0.0001, now);
+    voiceGain.gain.linearRampToValueAtTime(peak, attackEnd);
+    voiceGain.gain.exponentialRampToValueAtTime(Math.max(0.002, peak * 0.45), kneeTime);
+    voiceGain.gain.exponentialRampToValueAtTime(0.001, decayEnd);
+    voiceGain.gain.linearRampToValueAtTime(0, releaseEnd);
+
+    const partials: Array<[number, OscillatorType, number, number]> = [
+      [1, 'triangle', 0.9, 0],
+      [2, 'sine', 0.36, 1.4],
+      [3, 'sine', 0.14, -1.8],
+      [4, 'sine', 0.06, 2.2],
     ];
 
-    filter.connect(master);
-    master.connect(ctx.destination);
+    filter.connect(voiceGain);
+    voiceGain.connect(dest);
 
-    for (const [mult, type, amp] of partials) {
+    const oscs: OscillatorNode[] = [];
+    for (const [mult, type, amp, detuneCents] of partials) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = type;
       osc.frequency.setValueAtTime(freq * mult, now);
+      osc.detune.setValueAtTime(detuneCents, now);
       g.gain.setValueAtTime(amp, now);
       osc.connect(g);
       g.connect(filter);
       osc.start(now);
-      osc.stop(now + duration + 0.04);
+      osc.stop(releaseEnd + 0.015);
+      oscs.push(osc);
     }
+
+    // Subtle 7ms hammer transient for acoustic attack definition.
+    const pingOsc = ctx.createOscillator();
+    const pingGain = ctx.createGain();
+    pingOsc.type = 'sine';
+    pingOsc.frequency.setValueAtTime(Math.min(4200, freq * 5.5), now);
+    pingGain.gain.setValueAtTime(0.0001, now);
+    pingGain.gain.linearRampToValueAtTime(velocity * 0.055, now + 0.002);
+    pingGain.gain.linearRampToValueAtTime(0, now + 0.012);
+    pingOsc.connect(pingGain);
+    pingGain.connect(filter);
+    pingOsc.start(now);
+    pingOsc.stop(now + 0.016);
+    oscs.push(pingOsc);
+
+    return () => {
+      const t = ctx.currentTime;
+      voiceGain.gain.cancelScheduledValues(t);
+      voiceGain.gain.setValueAtTime(Math.max(0.0001, voiceGain.gain.value), t);
+      voiceGain.gain.linearRampToValueAtTime(0, t + 0.018);
+      for (const osc of oscs) {
+        try {
+          osc.stop(t + 0.025);
+        } catch {
+          // Ignore already-stopped oscillator.
+        }
+      }
+    };
   }
 
   playChord(
     midis: readonly number[],
     options?: { arpeggiateMs?: number; durationSec?: number; velocity?: number; whenSec?: number },
-  ): void {
+  ): () => void {
     const base = options?.whenSec ?? this.getCurrentTime() + 0.008;
     const arpSec = (options?.arpeggiateMs ?? 0) / 1000;
-    const vel = (options?.velocity ?? 0.72) * (midis.length > 2 ? 0.78 : 0.9);
-    midis.forEach((m, idx) => {
+    const vel = (options?.velocity ?? 0.72) * (midis.length > 2 ? 0.72 : 0.86);
+    const cancels = midis.map((m, idx) =>
       this.playNote(m, {
         durationSec: options?.durationSec ?? 1.15,
         velocity: vel,
         whenSec: base + idx * arpSec,
-      });
-    });
+      }),
+    );
+    return () => {
+      for (const stop of cancels) stop();
+    };
   }
 
   playSequence(events: readonly SequenceEvent[]): () => void {
-    const timers: number[] = [];
-    const base = this.getCurrentTime() + 0.03;
+    const base = this.getCurrentTime() + 0.025;
+    const cancels: Array<() => void> = [];
     for (const ev of events) {
-      const targetTime = base + ev.offsetSec;
-      const delayMs = Math.max(0, (ev.offsetSec - 0.05) * 1000);
-      const id = window.setTimeout(() => {
+      cancels.push(
         this.playChord(ev.midis, {
           durationSec: ev.durationSec,
           velocity: ev.velocity ?? 0.72,
-          whenSec: Math.max(this.getCurrentTime() + 0.005, targetTime),
-        });
-      }, delayMs);
-      timers.push(id);
+          whenSec: base + ev.offsetSec,
+        }),
+      );
     }
     return () => {
-      for (const t of timers) {
-        window.clearTimeout(t);
-      }
+      for (const stop of cancels) stop();
     };
   }
 
@@ -239,21 +323,22 @@ class WebAudioPianoEngine implements AudioEngine {
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
-    const t = whenSec ?? ctx.currentTime + 0.005;
+    const t = Math.max(ctx.currentTime + 0.002, whenSec ?? ctx.currentTime + 0.005);
     const freq = accent === 'strong' ? 1280 : accent === 'medium' ? 980 : 780;
-    const peak = accent === 'strong' ? 0.42 : accent === 'medium' ? 0.28 : 0.2;
+    const peak = accent === 'strong' ? 0.36 : accent === 'medium' ? 0.24 : 0.17;
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(freq, t);
-    osc.frequency.exponentialRampToValueAtTime(freq * 0.55, t + 0.035);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.55, t + 0.032);
     gain.gain.setValueAtTime(0.0001, t);
     gain.gain.linearRampToValueAtTime(peak, t + 0.002);
-    gain.gain.exponentialRampToValueAtTime(0.0005, t + 0.045);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.04);
+    gain.gain.linearRampToValueAtTime(0, t + 0.048);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.destinationNode(ctx));
     osc.start(t);
     osc.stop(t + 0.055);
   }
@@ -265,6 +350,7 @@ class WebAudioPianoEngine implements AudioEngine {
     let nextBeatTime = this.getCurrentTime() + 0.04;
     let beatCount = 0;
     let stopped = false;
+    const pendingTimeouts: Array<ReturnType<typeof setTimeout>> = [];
 
     const tick = () => {
       if (stopped) return;
@@ -278,20 +364,22 @@ class WebAudioPianoEngine implements AudioEngine {
         const scheduledTime = nextBeatTime;
         if (config.onBeat) {
           const waitMs = Math.max(0, (scheduledTime - now) * 1000);
-          window.setTimeout(() => {
+          const tid = globalThis.setTimeout(() => {
             if (!stopped) config.onBeat?.(scheduledIdx, scheduledTime);
           }, waitMs);
+          pendingTimeouts.push(tid);
         }
         nextBeatTime += beatSec;
         beatCount++;
       }
     };
 
+    const timer = globalThis.setInterval(tick, 25);
     tick();
-    const timer = window.setInterval(tick, 25);
     return () => {
       stopped = true;
-      window.clearInterval(timer);
+      globalThis.clearInterval(timer);
+      for (const tid of pendingTimeouts) globalThis.clearTimeout(tid);
     };
   }
 }

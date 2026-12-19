@@ -85,12 +85,13 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
     triggerHaptic('tap');
     const tonic = KEY_SIGNATURES[keyId].diatonicChords[0];
     if (tonic) {
-      audioEngine.playChord(tonic.midis, { durationSec: 0.9, velocity: 0.72 });
+      cancelSeqRef.current = audioEngine.playChord(tonic.midis, { durationSec: 0.9, velocity: 0.72 });
     }
   };
 
   const handlePlayScale = () => {
     clearPlayback();
+    setActiveChordIdx(null);
     audioEngine.unlock();
     triggerHaptic('tap');
     const rootMidi = info.scaleMidis[0] ?? 60;
@@ -116,10 +117,11 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
     const chord = info.diatonicChords[idx];
     if (!chord) return;
     clearPlayback();
+    setActiveNoteIdx(null);
     audioEngine.unlock();
     triggerHaptic('tap');
     setActiveChordIdx(idx);
-    audioEngine.playChord(chord.midis, { durationSec: 1.05, velocity: 0.76 });
+    cancelSeqRef.current = audioEngine.playChord(chord.midis, { durationSec: 1.05, velocity: 0.76 });
     const id = window.setTimeout(() => setActiveChordIdx(null), 900);
     timerIdsRef.current.push(id);
   };
@@ -127,10 +129,12 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
   const handlePlayScaleNote = (idx: number) => {
     const midi = info.scaleMidis[idx];
     if (midi === undefined) return;
+    clearPlayback();
+    setActiveChordIdx(null);
     audioEngine.unlock();
     triggerHaptic('tap');
     setActiveNoteIdx(idx);
-    audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.76 });
+    cancelSeqRef.current = audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.76 });
     const id = window.setTimeout(() => setActiveNoteIdx(null), 500);
     timerIdsRef.current.push(id);
   };

@@ -177,7 +177,7 @@ export const CURATED_RHYTHM_PATTERNS: readonly RhythmPattern[] = [
     { duration: 'dotted-half', beats: 3 },
     { duration: 'quarter', beats: 1 },
   ]),
-  buildPattern('curated-dotted-quarter-44', '附点四分切分感', [4, 4], [
+  buildPattern('curated-dotted-quarter-44', '附点四分与八分', [4, 4], [
     { duration: 'dotted-quarter', beats: 1.5 },
     { duration: 'eighth', beats: 0.5 },
     { duration: 'half', beats: 2 },
@@ -590,7 +590,7 @@ export const TWO_HAND_DRILLS: readonly TwoHandDrill[] = [
   buildTwoHandDrill(
     'th-5-lh-quarter-rh-dotted',
     5,
-    '附点错位（右手附点切分）',
+    '附点错位（右手附点节奏）',
     '右手第 1 拍附点延长到第 2 拍后半拍再敲，左手稳守第 2 拍正拍。',
     [4, 4],
     60,

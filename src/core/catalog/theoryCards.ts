@@ -285,7 +285,6 @@ export const THEORY_CARDS: readonly TheoryCard[] = [
     ],
     staffPreview: {
       mode: 'rhythm',
-      timeSignature: [4, 4],
       notes: [
         { pitches: [makePitch('B', 4)], duration: 'whole', label: '全 4拍' },
         { pitches: [makePitch('B', 4)], duration: 'half', label: '二分 2拍' },

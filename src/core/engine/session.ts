@@ -39,6 +39,7 @@ export interface SessionState<Q extends BaseQuestion> {
   currentQuestion: Q;
   wrongFeedback: WrongFeedback | null;
   mistakes: MistakeEntry[];
+  reviewQuestions: Q[];
   retryQueue: Q[];
   isMistakePractice: boolean;
   reactionTimesMs: number[];
@@ -74,6 +75,7 @@ export function createSession<Q extends BaseQuestion>(params: {
     currentQuestion: params.firstQuestion,
     wrongFeedback: null,
     mistakes: [],
+    reviewQuestions: [],
     retryQueue: [],
     isMistakePractice: false,
     reactionTimesMs: [],
@@ -170,19 +172,25 @@ export function reduceSession<Q extends BaseQuestion>(
       };
 
     case 'START_MISTAKE_REVIEW': {
-      const first = state.retryQueue[0];
+      const pool = state.retryQueue;
+      const first = pool[0];
       if (!first) return state;
       return {
         ...state,
         mode: '10-quiz',
         phase: 'active',
         questionIndex: 0,
-        totalQuestions: state.retryQueue.length,
+        totalQuestions: pool.length,
         correctCount: 0,
         wrongCount: 0,
         streak: 0,
+        bestStreak: 0,
         currentQuestion: first,
         wrongFeedback: null,
+        mistakes: [],
+        reviewQuestions: pool,
+        retryQueue: [],
+        reactionTimesMs: [],
         isMistakePractice: true,
         questionStartedAtMs: action.nowMs,
       };

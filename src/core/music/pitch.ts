@@ -216,7 +216,7 @@ export function explainWhiteKeyLandmark(pitch: Pitch): string {
     E: '2 个黑键最右边紧挨的白键是 E（Mi）。',
     F: '3 个黑键最左边紧挨的白键就是 F（Fa）。',
     G: '3 个黑键左数第一、二个黑键中间是 G（Sol）。',
-    A: '3 个黑键右数第二、三个黑键中间是 A（La）。',
+    A: '3 个黑键左数第二、三个黑键中间是 A（La）。',
     B: '3 个黑键最右边紧挨的白键是 B（Si）。',
   };
   return map[pitch.letter];

@@ -29,7 +29,7 @@ export function StaffView(props: StaffViewProps) {
                 y2={op.y2}
                 stroke={op.stroke}
                 stroke-width={op.strokeWidth}
-                stroke-dasharray={op.dash}
+                stroke-dasharray={op.dash?.join(' ')}
                 stroke-linecap="round"
               />
             );

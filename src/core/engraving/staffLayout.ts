@@ -1,6 +1,6 @@
 import { Accidental, Clef, Letter, Pitch, makePitch, staffOffsetFromMiddleLine } from '../music/pitch';
 import { KEY_SIGNATURES, KeySignatureId, accidentalInKey } from '../music/keys';
-import { GlyphId } from './glyphs';
+import { CanvasPathTarget, GlyphId, drawGlyphOnCanvas } from './glyphs';
 
 export type StaffMode = 'treble' | 'bass' | 'grand' | 'rhythm';
 export type NoteDuration =
@@ -21,6 +21,7 @@ export interface StaffNoteInput {
   highlight?: NoteHighlight;
   beamGroup?: number;
   label?: string;
+  beatOffset?: number;
 }
 
 export interface StaffLayoutInput {
@@ -31,11 +32,12 @@ export interface StaffLayoutInput {
   showAnchorGuides?: boolean;
   arcBetween?: { fromIndex: number; toIndex: number; label?: string };
   width?: number;
+  totalBeats?: number;
   playheadProgress?: number;
 }
 
 export type DrawOp =
-  | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; stroke: string; strokeWidth: number; dash?: string }
+  | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; stroke: string; strokeWidth: number; dash?: readonly number[] }
   | { kind: 'rect'; x: number; y: number; width: number; height: number; fill: string; rx?: number }
   | { kind: 'circle'; cx: number; cy: number; r: number; fill: string }
   | { kind: 'ellipse'; cx: number; cy: number; rx: number; ry: number; rotate?: number; fill: string; stroke?: string; strokeWidth?: number }
@@ -48,6 +50,7 @@ export interface StaffScene {
   height: number;
   ops: DrawOp[];
   noteXs: number[];
+  beatSpan?: { startX: number; width: number };
 }
 
 const SPACE = 12;
@@ -146,20 +149,29 @@ function drawTimeSignature(ops: DrawOp[], timeSig: [number, number], x: number, 
   return x + 20;
 }
 
-function drawAnchorGuides(ops: DrawOp[], mode: StaffMode, x1: number, x2: number, trebleMidY: number, bassMidY: number): void {
+function drawAnchorGuides(
+  ops: DrawOp[],
+  mode: StaffMode,
+  x1: number,
+  x2: number,
+  trebleMidY: number,
+  bassMidY: number,
+): { c4Y?: number } {
+  let c4Y: number | undefined;
   if (mode === 'treble' || mode === 'grand') {
     const g4Y = trebleMidY - staffOffsetFromMiddleLine(makePitch('G', 4), 'treble') * HALF_SPACE;
-    ops.push({ kind: 'line', x1, y1: g4Y, x2, y2: g4Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.2, dash: '4 4' });
+    ops.push({ kind: 'line', x1, y1: g4Y, x2, y2: g4Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.2, dash: [4, 4] });
     ops.push({ kind: 'text', x: x2 - 4, y: g4Y - 3, text: 'G4', fill: ANCHOR_GUIDE, fontSize: 10, fontWeight: 600, anchor: 'end' });
-    const c4Y = trebleMidY - staffOffsetFromMiddleLine(makePitch('C', 4), 'treble') * HALF_SPACE;
-    ops.push({ kind: 'line', x1, y1: c4Y, x2, y2: c4Y, stroke: ANCHOR_GUIDE, strokeWidth: 1, dash: '3 5' });
+    c4Y = trebleMidY - staffOffsetFromMiddleLine(makePitch('C', 4), 'treble') * HALF_SPACE;
+    ops.push({ kind: 'line', x1, y1: c4Y, x2, y2: c4Y, stroke: ANCHOR_GUIDE, strokeWidth: 1, dash: [3, 5] });
     ops.push({ kind: 'text', x: x2 - 4, y: c4Y - 3, text: 'C4', fill: ANCHOR_GUIDE, fontSize: 10, fontWeight: 600, anchor: 'end' });
   }
   if (mode === 'bass' || mode === 'grand') {
     const f3Y = bassMidY - staffOffsetFromMiddleLine(makePitch('F', 3), 'bass') * HALF_SPACE;
-    ops.push({ kind: 'line', x1, y1: f3Y, x2, y2: f3Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.2, dash: '4 4' });
+    ops.push({ kind: 'line', x1, y1: f3Y, x2, y2: f3Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.2, dash: [4, 4] });
     ops.push({ kind: 'text', x: x2 - 4, y: f3Y - 3, text: 'F3', fill: ANCHOR_GUIDE, fontSize: 10, fontWeight: 600, anchor: 'end' });
   }
+  return { c4Y };
 }
 
 function resolveDisplayedAccidental(
@@ -180,13 +192,14 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
   const width = input.width ?? 340;
   const isGrand = input.mode === 'grand';
   const isRhythm = input.mode === 'rhythm';
-  const height = isGrand ? 216 : isRhythm ? 96 : 154;
+  const hasAnyLabels = input.notes.some((n) => Boolean(n.label));
+  const height = isGrand ? 220 : isRhythm ? 96 : hasAnyLabels ? 168 : 154;
   const ops: DrawOp[] = [];
 
   const leftPad = isGrand ? 22 : 14;
   const rightPad = width - 14;
-  const trebleMidY = isGrand ? 64 : isRhythm ? 50 : 68;
-  const bassMidY = isGrand ? 148 : 68;
+  const trebleMidY = isGrand ? 64 : isRhythm ? 50 : 66;
+  const bassMidY = isGrand ? 148 : 66;
 
   if (isRhythm) {
     ops.push({ kind: 'line', x1: leftPad, y1: trebleMidY, x2: rightPad, y2: trebleMidY, stroke: STAFF_LINE, strokeWidth: 1.4 });
@@ -295,16 +308,30 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
     }
   }
 
+  let c4GuideY: number | undefined;
   if (input.showAnchorGuides && !isRhythm) {
-    drawAnchorGuides(ops, input.mode, contentStartX - 6, rightPad, trebleMidY, bassMidY);
+    c4GuideY = drawAnchorGuides(ops, input.mode, contentStartX - 6, rightPad, trebleMidY, bassMidY).c4Y;
   }
 
   const count = input.notes.length;
   const usableWidth = Math.max(40, rightPad - 18 - contentStartX);
+  const useBeatLayout =
+    input.totalBeats !== undefined &&
+    input.totalBeats > 0 &&
+    input.notes.some((n) => n.beatOffset !== undefined);
+  const spanStart = contentStartX + 16;
+  const spanWidth = Math.max(32, usableWidth - 20);
   const noteXs: number[] = [];
+
   for (let i = 0; i < count; i++) {
-    const x = count === 1 ? contentStartX + usableWidth * 0.45 : contentStartX + 16 + ((usableWidth - 32) * i) / (count - 1);
-    noteXs.push(x);
+    const item = input.notes[i]!;
+    if (useBeatLayout && item.beatOffset !== undefined && input.totalBeats) {
+      noteXs.push(spanStart + (item.beatOffset / input.totalBeats) * spanWidth);
+    } else if (count === 1) {
+      noteXs.push(contentStartX + usableWidth * 0.45);
+    } else {
+      noteXs.push(contentStartX + 16 + ((usableWidth - 32) * i) / (count - 1));
+    }
   }
 
   const beamEntries: Map<number, Array<{ x: number; stemTipY: number; stemUp: boolean; color: string }>> = new Map();
@@ -341,6 +368,18 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
         ops.push({ kind: 'glyph', glyph: 'restQuarter', x, y: midY, scale: 1.05, fill: color });
       }
       noteAnchors.push({ x, y: midY });
+      if (item.label) {
+        ops.push({
+          kind: 'text',
+          x,
+          y: midY + (isRhythm ? 28 : 44),
+          text: item.label,
+          fill: color,
+          fontSize: 11,
+          fontWeight: 600,
+          anchor: 'middle',
+        });
+      }
       continue;
     }
 
@@ -389,8 +428,8 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
         ry: 5.1,
         rotate: duration === 'whole' ? 0 : -18,
         fill: isHollow ? '#FCFBF8' : color,
-        stroke: color,
-        strokeWidth: isHollow ? 2.1 : 0,
+        stroke: isHollow ? color : undefined,
+        strokeWidth: isHollow ? 2.1 : undefined,
       });
 
       if (isDotted) {
@@ -414,12 +453,14 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
       }
     }
 
+    let downwardStemTipY = -Infinity;
     if (duration !== 'whole') {
       const topY = Math.min(...ys);
       const botY = Math.max(...ys);
       const stemX = stemUp ? x + 6 : x - 6;
       const stemStartY = stemUp ? botY : topY;
       const stemTipY = stemUp ? topY - 32 : botY + 32;
+      if (!stemUp) downwardStemTipY = stemTipY;
       ops.push({ kind: 'line', x1: stemX, y1: stemStartY, x2: stemX, y2: stemTipY, stroke: color, strokeWidth: 1.6 });
 
       if (duration === 'eighth') {
@@ -442,7 +483,12 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
 
     if (item.label) {
       const lowestNoteY = Math.max(...ys, midY);
-      const labelY = Math.max(midY + (isRhythm ? 28 : 44), lowestNoteY + 19);
+      const guideClearY = c4GuideY !== undefined && !isGrand ? c4GuideY + 18 : 0;
+      const stemClearY = downwardStemTipY > 0 ? downwardStemTipY + 15 : 0;
+      const labelY = Math.min(
+        height - 6,
+        Math.max(midY + (isRhythm ? 28 : 44), lowestNoteY + 19, stemClearY, guideClearY),
+      );
       ops.push({
         kind: 'text',
         x,
@@ -511,7 +557,9 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
   }
 
   if (input.playheadProgress !== undefined && input.playheadProgress >= 0 && input.playheadProgress <= 1) {
-    const px = contentStartX + input.playheadProgress * usableWidth;
+    const px = useBeatLayout
+      ? spanStart + input.playheadProgress * spanWidth
+      : contentStartX + input.playheadProgress * usableWidth;
     ops.push({
       kind: 'line',
       x1: px,
@@ -523,5 +571,106 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
     });
   }
 
-  return { width, height, ops, noteXs };
+  return {
+    width,
+    height,
+    ops,
+    noteXs,
+    beatSpan: useBeatLayout ? { startX: spanStart, width: spanWidth } : undefined,
+  };
+}
+
+export interface Canvas2DLike extends CanvasPathTarget {
+  strokeStyle: string;
+  fillStyle: string;
+  lineWidth: number;
+  lineCap: string;
+  font: string;
+  textAlign: string;
+  save(): void;
+  restore(): void;
+  stroke(): void;
+  setLineDash(segments: number[]): void;
+  arc(x: number, y: number, r: number, startAngle: number, endAngle: number): void;
+  ellipse(
+    x: number,
+    y: number,
+    radiusX: number,
+    radiusY: number,
+    rotation: number,
+    startAngle: number,
+    endAngle: number,
+  ): void;
+  fillText(text: string, x: number, y: number): void;
+}
+
+export function renderStaffOnCanvas(ctx: Canvas2DLike, scene: StaffScene): void {
+  for (const op of scene.ops) {
+    ctx.save();
+    switch (op.kind) {
+      case 'line':
+        ctx.strokeStyle = op.stroke;
+        ctx.lineWidth = op.strokeWidth;
+        ctx.lineCap = 'round';
+        ctx.setLineDash(op.dash ? [...op.dash] : []);
+        ctx.beginPath();
+        ctx.moveTo(op.x1, op.y1);
+        ctx.lineTo(op.x2, op.y2);
+        ctx.stroke();
+        break;
+      case 'rect': {
+        const r = Math.min(op.rx ?? 0, op.width / 2, op.height / 2);
+        ctx.fillStyle = op.fill;
+        ctx.beginPath();
+        ctx.moveTo(op.x + r, op.y);
+        ctx.lineTo(op.x + op.width - r, op.y);
+        ctx.quadraticCurveTo(op.x + op.width, op.y, op.x + op.width, op.y + r);
+        ctx.lineTo(op.x + op.width, op.y + op.height - r);
+        ctx.quadraticCurveTo(op.x + op.width, op.y + op.height, op.x + op.width - r, op.y + op.height);
+        ctx.lineTo(op.x + r, op.y + op.height);
+        ctx.quadraticCurveTo(op.x, op.y + op.height, op.x, op.y + op.height - r);
+        ctx.lineTo(op.x, op.y + r);
+        ctx.quadraticCurveTo(op.x, op.y, op.x + r, op.y);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'circle':
+        ctx.fillStyle = op.fill;
+        ctx.beginPath();
+        ctx.arc(op.cx, op.cy, op.r, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'ellipse':
+        ctx.fillStyle = op.fill;
+        ctx.beginPath();
+        ctx.ellipse(op.cx, op.cy, op.rx, op.ry, ((op.rotate ?? 0) * Math.PI) / 180, 0, Math.PI * 2);
+        ctx.fill();
+        if (op.stroke && op.strokeWidth && op.strokeWidth > 0) {
+          ctx.strokeStyle = op.stroke;
+          ctx.lineWidth = op.strokeWidth;
+          ctx.stroke();
+        }
+        break;
+      case 'glyph':
+        ctx.fillStyle = op.fill;
+        drawGlyphOnCanvas(ctx, op.glyph, op.x, op.y, op.scale);
+        break;
+      case 'arc':
+        ctx.strokeStyle = op.stroke;
+        ctx.lineWidth = op.strokeWidth;
+        ctx.beginPath();
+        ctx.moveTo(op.x1, op.y1);
+        ctx.quadraticCurveTo(op.cx, op.cy, op.x2, op.y2);
+        ctx.stroke();
+        break;
+      case 'text':
+        ctx.fillStyle = op.fill;
+        ctx.font = `${op.fontWeight ?? 500} ${op.fontSize}px sans-serif`;
+        ctx.textAlign = op.anchor === 'middle' ? 'center' : (op.anchor ?? 'start');
+        ctx.fillText(op.text, op.x, op.y);
+        break;
+    }
+    ctx.restore();
+  }
 }

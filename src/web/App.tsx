@@ -6,8 +6,6 @@ import {
   loadPreferences,
   savePreferences,
 } from '../adapters/preferences';
-import { exerciseRegistry } from '../core/engine/registry';
-import { SIGHT_STAGES } from '../core/engine/generators/sightReading';
 import { DisplayMode, HintLevel } from '../core/music/pitch';
 import { SightReadingPage } from './pages/SightReadingPage';
 
@@ -16,6 +14,7 @@ type TabId = 'sight' | 'rhythm' | 'ear' | 'theory';
 interface TabPageProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
+  onOpenTheoryCard?: (cardId: string) => void;
 }
 
 interface TheoryModalProps {
@@ -38,33 +37,40 @@ const HINT_LABEL: Record<HintLevel, string> = {
   bare: '提示: 纯真琴',
 };
 
-let registryInitialized = false;
-function ensureRegistry(): void {
-  if (registryInitialized) return;
-  registryInitialized = true;
-  exerciseRegistry.registerAll(
-    SIGHT_STAGES.map((s) => ({
-      id: s.id,
-      category: 'sight-reading' as const,
-      badge: s.badge,
-      title: s.title,
-      subtitle: s.subtitle,
-      theoryCardId: s.theoryCardId,
-    })),
-  );
-  exerciseRegistry.registerAll([
-    { id: 'rhythm-metronome', category: 'rhythm', badge: '节拍', title: '轻量节拍器', subtitle: '拍号与点按测速' },
-    { id: 'rhythm-sight', category: 'rhythm', badge: '视奏', title: '节奏视奏敲击', subtitle: '看节奏谱按拍敲击' },
-    { id: 'rhythm-echo', category: 'rhythm', badge: '模仿', title: '节奏模仿敲击', subtitle: '先听示范再复现' },
-    { id: 'rhythm-twohand', category: 'rhythm', badge: '双手', title: '双手节奏分家', subtitle: '左右手独立协调' },
-    { id: 'ear-direction', category: 'ear-training', badge: '音高', title: '音高方向判断', subtitle: '听两音辨高低' },
-    { id: 'ear-quality', category: 'ear-training', badge: '色彩', title: '音程与和弦色彩', subtitle: '大小三和弦与基础音程' },
-    { id: 'ear-melody', category: 'ear-training', badge: '模弹', title: '短旋律听音模弹', subtitle: '3 到 4 音键盘复现' },
-  ]);
+function NavIcon({ tab }: { tab: TabId }) {
+  switch (tab) {
+    case 'sight':
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 18V5l12-2v13" />
+          <circle cx="6" cy="18" r="3" />
+          <circle cx="18" cy="16" r="3" />
+        </svg>
+      );
+    case 'rhythm':
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 20h14L15 4H9L5 20Z" />
+          <path d="M12 16l4-8" />
+        </svg>
+      );
+    case 'ear':
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12h3l2-6 4 12 3-8 2 2h4" />
+        </svg>
+      );
+    case 'theory':
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+        </svg>
+      );
+  }
 }
 
 export function App() {
-  ensureRegistry();
   const [tab, setTab] = useState<TabId>('sight');
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences());
   const [activeTheoryCardId, setActiveTheoryCardId] = useState<string | null>(null);
@@ -81,7 +87,6 @@ export function App() {
   useEffect(() => {
     const onFirstPointer = () => {
       audioEngine.unlock();
-      void audioEngine.loadSparseSamples();
       window.removeEventListener('pointerdown', onFirstPointer);
     };
     window.addEventListener('pointerdown', onFirstPointer, { passive: true });
@@ -163,7 +168,16 @@ export function App() {
         )}
         {tab === 'rhythm' && (RhythmComp ? <RhythmComp prefs={prefs} onUpdatePrefs={updatePrefs} /> : <div class="paper-card">加载节奏模块中...</div>)}
         {tab === 'ear' && (EarComp ? <EarComp prefs={prefs} onUpdatePrefs={updatePrefs} /> : <div class="paper-card">加载听觉模块中...</div>)}
-        {tab === 'theory' && (TheoryComp ? <TheoryComp prefs={prefs} onUpdatePrefs={updatePrefs} /> : <div class="paper-card">加载乐理工具箱中...</div>)}
+        {tab === 'theory' &&
+          (TheoryComp ? (
+            <TheoryComp
+              prefs={prefs}
+              onUpdatePrefs={updatePrefs}
+              onOpenTheoryCard={(cardId) => setActiveTheoryCardId(cardId)}
+            />
+          ) : (
+            <div class="paper-card">加载乐理工具箱中...</div>
+          ))}
       </main>
 
       <nav class="bottom-nav" aria-label="主导航">
@@ -173,8 +187,8 @@ export function App() {
           data-testid="tab-sight"
           onClick={() => setTab('sight')}
         >
+          <NavIcon tab="sight" />
           <span>看谱</span>
-          <span class="nav-tab-sub">识音与和弦</span>
         </button>
         <button
           type="button"
@@ -182,8 +196,8 @@ export function App() {
           data-testid="tab-rhythm"
           onClick={() => setTab('rhythm')}
         >
+          <NavIcon tab="rhythm" />
           <span>节奏</span>
-          <span class="nav-tab-sub">节拍与双手</span>
         </button>
         <button
           type="button"
@@ -191,8 +205,8 @@ export function App() {
           data-testid="tab-ear"
           onClick={() => setTab('ear')}
         >
+          <NavIcon tab="ear" />
           <span>听觉</span>
-          <span class="nav-tab-sub">练耳与模弹</span>
         </button>
         <button
           type="button"
@@ -200,8 +214,8 @@ export function App() {
           data-testid="tab-theory"
           onClick={() => setTab('theory')}
         >
+          <NavIcon tab="theory" />
           <span>乐理</span>
-          <span class="nav-tab-sub">卡片与工具</span>
         </button>
       </nav>
 

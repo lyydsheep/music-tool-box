@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { ClickAccent, audioEngine } from '../../adapters/audio';
 import { triggerHaptic } from '../../adapters/haptics';
 import { UserPreferences } from '../../adapters/preferences';
-import { NoteHighlight, StaffNoteInput } from '../../core/engraving/staffLayout';
+import { NoteHighlight, StaffNoteInput, layoutStaff } from '../../core/engraving/staffLayout';
 import {
   CURATED_RHYTHM_PATTERNS,
   MAX_BPM,
@@ -29,6 +29,7 @@ import {
 import { StaffView } from '../components/StaffView';
 
 type RhythmSubTab = 'metronome' | 'sight' | 'echo' | 'twohand';
+type SessionPhase = 'idle' | 'countin' | 'demo' | 'playing' | 'summary';
 
 interface RhythmPageProps {
   prefs: UserPreferences;
@@ -44,11 +45,58 @@ interface ScheduledEvent {
   velocity?: number;
 }
 
+interface TapTrackState {
+  expectedTimes: number[];
+  matched: Set<number>;
+  grades: Map<number, TapGrade>;
+  deltas: Map<number, number>;
+  extraTaps: number;
+}
+
+interface SessionTrackSpec {
+  tokens?: readonly RhythmToken[];
+  expectedBeats: readonly number[];
+  playheadRef?: { current: HTMLDivElement | null };
+}
+
+interface KeyTapBinding {
+  code: string;
+  canTrigger?: () => boolean;
+  onDown: () => void;
+  onUp: () => void;
+}
+
+const ROUND_TAIL_SEC = 0.22;
+const EARLY_BEAT1_WINDOW_SEC = 0.16;
+
+const S_COL12 = { display: 'flex', flexDirection: 'column', gap: '12px' } as const;
+const S_COL10 = { display: 'flex', flexDirection: 'column', gap: '10px' } as const;
+const S_SUB_HINT = { fontSize: '12px', fontWeight: 500, color: 'var(--ink-secondary)' } as const;
+const S_STAFF_BOX = {
+  background: '#fffdf9',
+  border: '1px solid var(--border-soft)',
+  borderRadius: 'var(--radius-md)',
+  padding: '6px 4px',
+} as const;
+
+/* ============================================================================
+ * Shared Timeline, Grading & Layout Helpers
+ * ========================================================================== */
+
 function startTimelineScheduler(events: readonly ScheduledEvent[]): () => void {
   const sorted = [...events].sort((a, b) => a.timeSec - b.timeSec);
   let cursor = 0;
   let stopped = false;
+  let timerId: number | null = null;
   const lookaheadSec = 0.12;
+
+  const stop = () => {
+    stopped = true;
+    if (timerId !== null) {
+      window.clearInterval(timerId);
+      timerId = null;
+    }
+  };
 
   const tick = () => {
     if (stopped) return;
@@ -67,106 +115,567 @@ function startTimelineScheduler(events: readonly ScheduledEvent[]): () => void {
       }
       cursor++;
     }
-    if (cursor >= sorted.length) {
-      stopped = true;
-      window.clearInterval(timerId);
-    }
+    if (cursor >= sorted.length) stop();
   };
 
   tick();
-  const timerId = window.setInterval(tick, 25);
-  return () => {
-    stopped = true;
-    window.clearInterval(timerId);
-  };
+  if (!stopped) timerId = window.setInterval(tick, 25);
+  return stop;
+}
+
+function useRhythmTimeline() {
+  const stopSchedulerRef = useRef<(() => void) | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  const stop = useCallback(() => {
+    stopSchedulerRef.current?.();
+    stopSchedulerRef.current = null;
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const start = useCallback(
+    (events: readonly ScheduledEvent[], onFrame: (nowSec: number) => boolean) => {
+      stop();
+      stopSchedulerRef.current = startTimelineScheduler(events);
+      const loop = () => {
+        if (onFrame(audioEngine.getCurrentTime())) {
+          rafRef.current = window.requestAnimationFrame(loop);
+        } else {
+          stop();
+        }
+      };
+      rafRef.current = window.requestAnimationFrame(loop);
+    },
+    [stop],
+  );
+
+  useEffect(() => stop, [stop]);
+  return { start, stop };
+}
+
+function useKeyTapShortcuts(bindings: readonly KeyTapBinding[]): void {
+  const bindingsRef = useRef(bindings);
+  bindingsRef.current = bindings;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      for (const b of bindingsRef.current) {
+        if (e.code === b.code && (!b.canTrigger || b.canTrigger())) {
+          e.preventDefault();
+          b.onDown();
+          return;
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      for (const b of bindingsRef.current) {
+        if (e.code === b.code) b.onUp();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
+}
+
+function createTrackState(expectedTimes: number[] = []): TapTrackState {
+  return { expectedTimes, matched: new Set(), grades: new Map(), deltas: new Map(), extraTaps: 0 };
 }
 
 function getAccentForBeat(meter: [number, number], beatIndex: number): ClickAccent {
-  const key = `${meter[0]}/${meter[1]}` as MeterId;
-  const cfg = METERS[key];
-  if (cfg) {
-    return cfg.accentPattern[beatIndex % cfg.beatsPerBar] ?? (beatIndex === 0 ? 'strong' : 'weak');
-  }
+  const cfg = METERS[`${meter[0]}/${meter[1]}` as MeterId];
+  if (cfg) return cfg.accentPattern[beatIndex % cfg.beatsPerBar] ?? (beatIndex === 0 ? 'strong' : 'weak');
   return beatIndex % meter[0] === 0 ? 'strong' : 'weak';
+}
+
+function appendBarClicks(
+  events: ScheduledEvent[],
+  startSec: number,
+  totalBeats: number,
+  beatSec: number,
+  accentAt: (beatIdx: number) => ClickAccent,
+): void {
+  for (let i = 0; i < totalBeats; i++) {
+    events.push({ timeSec: startSec + i * beatSec, kind: 'click', accent: accentAt(i) });
+  }
+}
+
+function findActiveTokenIndex(tokens: readonly RhythmToken[], beatPos: number): number | null {
+  let cursor = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const end = Math.round((cursor + tokens[i]!.beats) * 1000) / 1000;
+    if (beatPos >= cursor - 0.05 && beatPos < end - 0.02) return i;
+    cursor = end;
+  }
+  return null;
 }
 
 function tokensToStaffNotes(
   tokens: readonly RhythmToken[],
   gradesByExpectedIdx: ReadonlyMap<number, TapGrade>,
-  activeBeat: number | null,
+  activeTokenIdx: number | null,
   markMissedAsWrong: boolean,
 ): StaffNoteInput[] {
   const notes: StaffNoteInput[] = [];
   let cursor = 0;
   let expectedIdx = 0;
 
-  for (const tok of tokens) {
-    const start = cursor;
-    const end = cursor + tok.beats;
-    const isNowActive = activeBeat !== null && activeBeat >= start - 0.05 && activeBeat < end - 0.02;
-
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    const isNowActive = activeTokenIdx === i;
     if (tok.isRest) {
       notes.push({
         pitches: [],
         duration: tok.duration,
         isRest: true,
+        beatOffset: cursor,
         highlight: isNowActive ? 'active' : 'muted',
         label: '休',
       });
     } else {
       const grade = gradesByExpectedIdx.get(expectedIdx);
-      let highlight: NoteHighlight = 'default';
-      if (grade === 'perfect') highlight = 'correct';
-      else if (grade === 'early' || grade === 'late') highlight = 'active';
-      else if (markMissedAsWrong) highlight = 'wrong';
-      else if (isNowActive) highlight = 'active';
-
+      const highlight: NoteHighlight =
+        grade === 'perfect'
+          ? 'correct'
+          : grade === 'early' || grade === 'late'
+            ? 'active'
+            : markMissedAsWrong
+              ? 'wrong'
+              : isNowActive
+                ? 'active'
+                : 'default';
       notes.push({
         pitches: [],
         duration: tok.duration,
         beamGroup: tok.beamGroup,
+        beatOffset: cursor,
         highlight,
-        label: formatBeatLabel(start, false),
+        label: formatBeatLabel(cursor, false),
       });
       expectedIdx++;
     }
     cursor = Math.round((cursor + tok.beats) * 1000) / 1000;
   }
-
   return notes;
 }
 
 function gradeBadgeStyle(grade: TapGrade): { background: string; color: string; borderColor: string } {
-  if (grade === 'perfect') {
-    return { background: 'var(--success-soft)', color: 'var(--success)', borderColor: '#86efac' };
-  }
-  if (grade === 'early' || grade === 'late') {
-    return { background: 'var(--amber-soft)', color: 'var(--amber)', borderColor: '#fcd34d' };
-  }
+  if (grade === 'perfect') return { background: 'var(--success-soft)', color: 'var(--success)', borderColor: '#86efac' };
+  if (grade === 'early' || grade === 'late') return { background: 'var(--amber-soft)', color: 'var(--amber)', borderColor: '#fcd34d' };
   return { background: 'var(--danger-soft)', color: 'var(--danger)', borderColor: '#fca5a5' };
+}
+
+function updatePlayheadEl(el: HTMLDivElement | null, progress: number | null): void {
+  if (!el) return;
+  if (progress === null) {
+    el.style.opacity = '0';
+  } else {
+    el.style.opacity = '1';
+    el.style.left = `${(Math.min(1, Math.max(0, progress)) * 100).toFixed(3)}%`;
+  }
+}
+
+/** Unified rhythm practice session powering Sight (1 track), Echo (1 track + demo), and TwoHand (2 tracks). */
+function useRhythmSession(trackCount: number, audioOffsetMs: number) {
+  const timeline = useRhythmTimeline();
+  const [phase, setPhase] = useState<SessionPhase>('idle');
+  const [beatDisplay, setBeatDisplay] = useState(0);
+  const [activeTokens, setActiveTokens] = useState<Array<number | null>>(() => Array(trackCount).fill(null));
+  const [grades, setGrades] = useState<Array<Map<number, TapGrade>>>(() => Array.from({ length: trackCount }, () => new Map()));
+  const [deltas, setDeltas] = useState<Array<Map<number, number>>>(() => Array.from({ length: trackCount }, () => new Map()));
+  const [lastEvals, setLastEvals] = useState<Array<TapEvaluation | null>>(() => Array(trackCount).fill(null));
+  const [summaries, setSummaries] = useState<Array<RhythmRoundSummary | null>>(() => Array(trackCount).fill(null));
+
+  const phaseRef = useRef<SessionPhase>('idle');
+  const withDemoRef = useRef(false);
+  const beatRef = useRef(0);
+  const activeTokensRef = useRef<Array<number | null>>(Array(trackCount).fill(null));
+  const tracksRef = useRef<TapTrackState[]>(Array.from({ length: trackCount }, () => createTrackState()));
+  const playheadsRef = useRef<Array<{ current: HTMLDivElement | null } | undefined>>([]);
+  const audioOffsetRef = useRef(audioOffsetMs);
+  audioOffsetRef.current = audioOffsetMs;
+
+  const clearPlayheads = useCallback(() => {
+    for (const ref of playheadsRef.current) if (ref) updatePlayheadEl(ref.current, null);
+  }, []);
+
+  const stop = useCallback(
+    (resetResults = false) => {
+      timeline.stop();
+      phaseRef.current = 'idle';
+      beatRef.current = 0;
+      const nulls = Array<number | null>(trackCount).fill(null);
+      activeTokensRef.current = nulls;
+      clearPlayheads();
+      setActiveTokens(nulls);
+      setPhase('idle');
+      if (resetResults) {
+        setGrades(Array.from({ length: trackCount }, () => new Map()));
+        setDeltas(Array.from({ length: trackCount }, () => new Map()));
+        setLastEvals(Array(trackCount).fill(null));
+        setSummaries(Array(trackCount).fill(null));
+      }
+    },
+    [clearPlayheads, timeline, trackCount],
+  );
+
+  const start = useCallback(
+    (opts: { bpm: number; meter: [number, number]; totalBeats: number; tracks: readonly SessionTrackSpec[]; withDemo?: boolean }) => {
+      timeline.stop();
+      audioEngine.unlock();
+      triggerHaptic('tap');
+
+      const withDemo = Boolean(opts.withDemo);
+      withDemoRef.current = withDemo;
+      const beatSec = 60 / opts.bpm;
+      const barDuration = opts.totalBeats * beatSec;
+      const countInStart = audioEngine.getCurrentTime() + 0.08;
+      const demoStart = countInStart + barDuration;
+      const playStart = withDemo ? demoStart + barDuration : demoStart;
+      const playEnd = playStart + barDuration + ROUND_TAIL_SEC;
+
+      const events: ScheduledEvent[] = [];
+      appendBarClicks(events, countInStart, opts.totalBeats, beatSec, (i) => getAccentForBeat(opts.meter, i));
+      if (withDemo) {
+        appendBarClicks(events, demoStart, opts.totalBeats, beatSec, () => 'weak');
+        for (const beatOffset of opts.tracks[0]?.expectedBeats ?? []) {
+          events.push({ timeSec: demoStart + beatOffset * beatSec, kind: 'note', midi: 76, durationSec: 0.22, velocity: 0.88 });
+        }
+      }
+      appendBarClicks(events, playStart, opts.totalBeats, beatSec, (i) => (i === 0 ? 'medium' : 'weak'));
+
+      playheadsRef.current = opts.tracks.map((t) => t.playheadRef);
+      clearPlayheads();
+      tracksRef.current = opts.tracks.map((t) => createTrackState(t.expectedBeats.map((b) => playStart + b * beatSec)));
+
+      const nulls = Array<number | null>(trackCount).fill(null);
+      activeTokensRef.current = nulls;
+      setActiveTokens(nulls);
+      setGrades(Array.from({ length: trackCount }, () => new Map()));
+      setDeltas(Array.from({ length: trackCount }, () => new Map()));
+      setLastEvals(Array(trackCount).fill(null));
+      setSummaries(Array(trackCount).fill(null));
+      beatRef.current = 1;
+      setBeatDisplay(1);
+      phaseRef.current = 'countin';
+      setPhase('countin');
+
+      const setBeat = (b: number) => {
+        if (b !== beatRef.current) {
+          beatRef.current = b;
+          setBeatDisplay(b);
+        }
+      };
+
+      timeline.start(events, (now) => {
+        if (now < demoStart) {
+          setBeat(Math.min(opts.totalBeats, Math.max(1, Math.floor((now - countInStart) / beatSec) + 1)));
+          return true;
+        }
+        if (withDemo && now < playStart) {
+          if (phaseRef.current !== 'demo') {
+            phaseRef.current = 'demo';
+            setPhase('demo');
+          }
+          setBeat(Math.min(opts.totalBeats, Math.max(1, Math.floor((now - demoStart) / beatSec) + 1)));
+          return true;
+        }
+        if (now <= playEnd) {
+          if (phaseRef.current !== 'playing') {
+            phaseRef.current = 'playing';
+            setPhase('playing');
+          }
+          const elapsed = now - playStart;
+          const progress = elapsed / barDuration;
+          const beatPos = elapsed / beatSec;
+          setBeat(Math.min(opts.totalBeats, Math.max(1, Math.floor(beatPos) + 1)));
+
+          let changed = false;
+          const nextActive = opts.tracks.map((t, i) => {
+            if (t.playheadRef) updatePlayheadEl(t.playheadRef.current, progress);
+            const idx = t.tokens ? findActiveTokenIndex(t.tokens, beatPos) : null;
+            if (idx !== activeTokensRef.current[i]) changed = true;
+            return idx;
+          });
+          if (changed) {
+            activeTokensRef.current = nextActive;
+            setActiveTokens(nextActive);
+          }
+          return true;
+        }
+        clearPlayheads();
+        const doneNulls = Array<number | null>(trackCount).fill(null);
+        activeTokensRef.current = doneNulls;
+        setActiveTokens(doneNulls);
+        setSummaries(tracksRef.current.map((t) => summarizeRhythmRound(t.grades, t.expectedTimes.length, t.extraTaps)));
+        phaseRef.current = 'summary';
+        setPhase('summary');
+        return false;
+      });
+    },
+    [clearPlayheads, timeline, trackCount],
+  );
+
+  const canScore = useCallback((trackIdx: number, tapTimeSec = audioEngine.getCurrentTime()): boolean => {
+    if (phaseRef.current === 'playing') return true;
+    if (phaseRef.current === 'countin' && !withDemoRef.current) return true;
+    if (phaseRef.current === 'demo' && withDemoRef.current) {
+      const firstExpected = tracksRef.current[trackIdx]?.expectedTimes[0];
+      return firstExpected !== undefined && tapTimeSec >= firstExpected - EARLY_BEAT1_WINDOW_SEC;
+    }
+    return false;
+  }, []);
+
+  const tap = useCallback(
+    (trackIdx: number, midi: number, durationSec = 0.14, velocity = 0.65) => {
+      audioEngine.unlock();
+      audioEngine.playNote(midi, { durationSec, velocity });
+      const tapTime = audioEngine.getCurrentTime();
+      if (!canScore(trackIdx, tapTime)) {
+        triggerHaptic('tap');
+        return;
+      }
+      const track = tracksRef.current[trackIdx]!;
+      const res = evaluateRhythmTap(tapTime, track.expectedTimes, track.matched, audioOffsetRef.current);
+      if (res.matchedIndex !== null) {
+        track.matched.add(res.matchedIndex);
+        track.grades.set(res.matchedIndex, res.grade);
+        track.deltas.set(res.matchedIndex, res.deltaMs);
+        setGrades((prev) => prev.map((m, i) => (i === trackIdx ? new Map(track.grades) : m)));
+        setDeltas((prev) => prev.map((m, i) => (i === trackIdx ? new Map(track.deltas) : m)));
+        triggerHaptic(res.grade === 'perfect' ? 'success' : 'tap');
+      } else if (phaseRef.current === 'playing') {
+        track.extraTaps += 1;
+        triggerHaptic('error');
+      } else {
+        triggerHaptic('tap');
+      }
+      setLastEvals((prev) => prev.map((ev, i) => (i === trackIdx ? res : ev)));
+    },
+    [canScore],
+  );
+
+  return {
+    phase,
+    beatDisplay,
+    activeTokens,
+    grades,
+    deltas,
+    lastEvals,
+    summaries,
+    isRunning: phase === 'countin' || phase === 'demo' || phase === 'playing',
+    canScore,
+    start,
+    stop,
+    tap,
+  };
+}
+
+/* ============================================================================
+ * Shared Internal UI Components
+ * ========================================================================== */
+
+function RhythmMuteBanner({ muted, message, onUnmute }: { muted: boolean; message: string; onUnmute: () => void }) {
+  if (!muted) return null;
+  return (
+    <div class="banner-warn">
+      <span>{message}</span>
+      <button type="button" class="pill-btn" onClick={() => { audioEngine.unlock(); onUnmute(); }}>
+        开启声音
+      </button>
+    </div>
+  );
+}
+
+function LatencyCalibrationPill({ offsetMs, onChange }: { offsetMs: number; onChange: (ms: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const sign = offsetMs >= 0 ? '+' : '';
+  return (
+    <>
+      <button type="button" class={`pill-btn ${open || offsetMs !== 0 ? 'active' : ''}`} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        延迟校准 ({sign}{offsetMs}ms)
+      </button>
+      {open && (
+        <div style={{ flexBasis: '100%', width: '100%', background: 'var(--bg-subtle)', borderRadius: 'var(--radius-sm)', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          <div class="row-between" style={{ fontSize: '12px' }}>
+            <span style={{ fontWeight: 600, color: 'var(--ink-secondary)' }}>蓝牙/音频延迟补偿：{sign}{offsetMs} ms</span>
+            {offsetMs !== 0 && (
+              <button type="button" class="pill-btn" style={{ minHeight: '26px', padding: '2px 8px', fontSize: '11px' }} onClick={() => onChange(0)}>
+                归零
+              </button>
+            )}
+          </div>
+          <input type="range" aria-label="音频延迟补偿毫秒" min={-150} max={150} step={5} value={offsetMs} onInput={(e) => onChange(Number((e.target as HTMLInputElement).value))} style={{ width: '100%', accentColor: 'var(--accent)' }} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function BpmPresetRow({ presets, bpm, disabled, onSelect }: { presets: readonly number[]; bpm: number; disabled: boolean; onSelect: (bpm: number) => void }) {
+  return (
+    <div class="chip-row">
+      {presets.map((v) => (
+        <button key={v} type="button" class={`chip ${bpm === v ? 'active' : ''}`} disabled={disabled} onClick={() => onSelect(v)}>
+          {v} BPM
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function RhythmControlBar({
+  presets,
+  bpm,
+  isRunning,
+  offsetMs,
+  ctaLabel,
+  onSelectBpm,
+  onChangeOffset,
+  onToggleRun,
+}: {
+  presets: readonly number[];
+  bpm: number;
+  isRunning: boolean;
+  offsetMs: number;
+  ctaLabel: string;
+  onSelectBpm: (bpm: number) => void;
+  onChangeOffset: (offsetMs: number) => void;
+  onToggleRun: () => void;
+}) {
+  return (
+    <>
+      <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+        <BpmPresetRow presets={presets} bpm={bpm} disabled={isRunning} onSelect={onSelectBpm} />
+        <LatencyCalibrationPill offsetMs={offsetMs} onChange={onChangeOffset} />
+      </div>
+      <button
+        type="button"
+        class="primary-btn"
+        onClick={(e) => { (e.currentTarget as HTMLButtonElement).blur(); onToggleRun(); }}
+        style={{ width: '100%', background: isRunning ? 'var(--danger)' : 'var(--ink-primary)', padding: '11px 14px' }}
+      >
+        {ctaLabel}
+      </button>
+    </>
+  );
+}
+
+function TapFeedbackBadge({ evalResult }: { evalResult: TapEvaluation }) {
+  return (
+    <span style={{ ...gradeBadgeStyle(evalResult.grade), border: '1px solid', borderRadius: '999px', padding: '3px 10px', fontSize: '12px', fontWeight: 700, whiteSpace: 'nowrap' }}>
+      {formatTapFeedback(evalResult)}
+    </span>
+  );
+}
+
+function RhythmStaffWithPlayhead({
+  notes,
+  timeSignature,
+  totalBeats,
+  ariaLabel,
+  playheadRef,
+  framed,
+}: {
+  notes: StaffNoteInput[];
+  timeSignature: [number, number];
+  totalBeats: number;
+  ariaLabel: string;
+  playheadRef?: { current: HTMLDivElement | null };
+  framed?: boolean;
+}) {
+  const spanPct = useMemo(() => {
+    const scene = layoutStaff({ mode: 'rhythm', notes: [{ pitches: [], beatOffset: 0 }], timeSignature, totalBeats });
+    const startX = scene.beatSpan?.startX ?? 0;
+    const width = scene.beatSpan?.width ?? scene.width;
+    return { leftPct: (startX / scene.width) * 100, widthPct: (width / scene.width) * 100 };
+  }, [timeSignature[0], timeSignature[1], totalBeats]);
+
+  const inner = (
+    <div style={{ position: 'relative' }}>
+      <StaffView mode="rhythm" notes={notes} timeSignature={timeSignature} totalBeats={totalBeats} ariaLabel={ariaLabel} />
+      {playheadRef && (
+        <div aria-hidden="true" style={{ position: 'absolute', top: '25%', height: '54.2%', left: `${spanPct.leftPct}%`, width: `${spanPct.widthPct}%`, pointerEvents: 'none' }}>
+          <div ref={playheadRef} style={{ position: 'absolute', top: 0, bottom: 0, left: '0%', width: '2px', marginLeft: '-1px', borderRadius: '1px', background: '#E11D48', opacity: 0, willChange: 'left, opacity' }} />
+        </div>
+      )}
+    </div>
+  );
+
+  return framed ? <div style={S_STAFF_BOX}>{inner}</div> : inner;
+}
+
+function TapPadButton({
+  testId,
+  pressed,
+  onPressedChange,
+  onTap,
+  title,
+  subtitle,
+  style,
+}: {
+  testId: string;
+  pressed: boolean;
+  onPressedChange: (pressed: boolean) => void;
+  onTap: () => void;
+  title: string;
+  subtitle: string;
+  style?: Record<string, string | number | undefined>;
+}) {
+  const pointersRef = useRef<Set<number>>(new Set());
+  const release = (e: PointerEvent) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size === 0) onPressedChange(false);
+  };
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      class={`tap-pad ${pressed ? 'pressed' : ''}`}
+      style={style}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        pointersRef.current.add(e.pointerId);
+        onPressedChange(true);
+        onTap();
+      }}
+      onPointerUp={release}
+      onPointerCancel={release}
+      onPointerLeave={release}
+    >
+      <span>{title}</span>
+      <span style={S_SUB_HINT}>{subtitle}</span>
+    </button>
+  );
 }
 
 /* ============================================================================
  * Module 1: 轻量节拍器 (Metronome)
  * ========================================================================== */
-function MetronomePanel({ prefs }: { prefs: UserPreferences }) {
-  const [bpm, setBpm] = useState<number>(80);
+function MetronomePanel({ prefs, onUpdatePrefs }: RhythmPageProps) {
+  const [bpm, setBpm] = useState(80);
   const [meter, setMeter] = useState<MeterId>('4/4');
-  const [running, setRunning] = useState<boolean>(false);
-  const [activeBeat, setActiveBeat] = useState<number>(-1);
-  const [tapHint, setTapHint] = useState<string>('连续点击测速');
+  const [running, setRunning] = useState(false);
+  const [activeBeat, setActiveBeat] = useState(-1);
+  const [tapHint, setTapHint] = useState('连续点击测速');
 
   const stopMetronomeRef = useRef<(() => void) | null>(null);
   const tapTimesRef = useRef<number[]>([]);
   const tapResetTimerRef = useRef<number | null>(null);
-
   const meterCfg = METERS[meter];
 
   const stopMetronome = useCallback(() => {
-    if (stopMetronomeRef.current) {
-      stopMetronomeRef.current();
-      stopMetronomeRef.current = null;
-    }
+    stopMetronomeRef.current?.();
+    stopMetronomeRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -180,43 +689,25 @@ function MetronomePanel({ prefs }: { prefs: UserPreferences }) {
       bpm,
       beatsPerBar: cfg.beatsPerBar,
       accentPattern: cfg.accentPattern,
-      onBeat: (beatIndex) => {
-        setActiveBeat(beatIndex % cfg.beatsPerBar);
-      },
+      onBeat: (beatIndex) => setActiveBeat(beatIndex % cfg.beatsPerBar),
     });
-    return () => {
-      stopMetronome();
-    };
+    return stopMetronome;
   }, [running, bpm, meter, stopMetronome]);
 
-  useEffect(() => {
-    return () => {
-      stopMetronome();
-      if (tapResetTimerRef.current !== null) {
-        window.clearTimeout(tapResetTimerRef.current);
-      }
-    };
+  useEffect(() => () => {
+    stopMetronome();
+    if (tapResetTimerRef.current !== null) window.clearTimeout(tapResetTimerRef.current);
   }, [stopMetronome]);
 
-  const adjustBpm = (delta: number) => {
-    setBpm((prev) => clampBpm(prev + delta));
-  };
-
-  const handleToggle = () => {
-    audioEngine.unlock();
-    triggerHaptic('tap');
-    setRunning((prev) => !prev);
-  };
+  const adjustBpm = (delta: number) => setBpm((prev) => clampBpm(prev + delta));
 
   const handleTapTempo = () => {
     audioEngine.unlock();
     triggerHaptic('tap');
     audioEngine.playClick('medium');
 
-    const now = performance.now();
-    const nextList = [...tapTimesRef.current.slice(-11), now];
+    const nextList = [...tapTimesRef.current.slice(-11), performance.now()];
     tapTimesRef.current = nextList;
-
     const detected = computeTapTempoBpm(nextList);
     if (detected !== null) {
       setBpm(detected);
@@ -224,17 +715,12 @@ function MetronomePanel({ prefs }: { prefs: UserPreferences }) {
     } else {
       setTapHint('继续轻点以计算速度...');
     }
-
-    if (tapResetTimerRef.current !== null) {
-      window.clearTimeout(tapResetTimerRef.current);
-    }
-    tapResetTimerRef.current = window.setTimeout(() => {
-      setTapHint('连续点击测速');
-    }, 2400);
+    if (tapResetTimerRef.current !== null) window.clearTimeout(tapResetTimerRef.current);
+    tapResetTimerRef.current = window.setTimeout(() => setTapHint('连续点击测速'), 2400);
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+    <div style={S_COL12}>
       <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
         <div class="row-between">
           <div>
@@ -242,128 +728,48 @@ function MetronomePanel({ prefs }: { prefs: UserPreferences }) {
             <p class="section-sub">{meterCfg.label}</p>
           </div>
           {prefs.muted && (
-            <span class="pill-btn warn" style={{ cursor: 'default' }}>
+            <button type="button" class="pill-btn warn" onClick={() => { audioEngine.unlock(); onUpdatePrefs({ muted: false }); }}>
               静音 · 仅视觉闪烁
-            </span>
+            </button>
           )}
         </div>
 
-        {/* Big BPM readout */}
         <div style={{ textAlign: 'center', padding: '4px 0' }}>
           <div style={{ fontSize: '46px', fontWeight: 800, lineHeight: 1.05, letterSpacing: '-0.03em' }}>
             {bpm}
-            <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--ink-secondary)', marginLeft: '6px' }}>
-              BPM
-            </span>
+            <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--ink-secondary)', marginLeft: '6px' }}>BPM</span>
           </div>
-          <div style={{ fontSize: '12px', color: 'var(--ink-secondary)', marginTop: '4px' }}>
-            {describeTempoZh(bpm)}
-          </div>
+          <div style={{ fontSize: '12px', color: 'var(--ink-secondary)', marginTop: '4px' }}>{describeTempoZh(bpm)}</div>
         </div>
 
-        {/* Visual Beat Indicator Dots (always active even when muted) */}
-        <div
-          aria-label="节拍视觉指示灯"
-          style={{
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            gap: '12px',
-            padding: '10px 0',
-            background: 'var(--bg-subtle)',
-            borderRadius: 'var(--radius-md)',
-          }}
-        >
+        <div aria-label="节拍视觉指示灯" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', padding: '10px 0', background: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)' }}>
           {meterCfg.accentPattern.map((accent, idx) => {
             const isLit = running && activeBeat === idx;
             const isStrong = accent === 'strong';
-            const isMedium = accent === 'medium';
-            const size = isStrong ? 28 : isMedium ? 24 : 20;
-            const litBg = isStrong ? '#dc2626' : isMedium ? '#d97706' : '#2563eb';
+            const size = isStrong ? 28 : accent === 'medium' ? 24 : 20;
+            const litBg = isStrong ? '#dc2626' : accent === 'medium' ? '#d97706' : '#2563eb';
             return (
-              <div
-                key={idx}
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  gap: '4px',
-                }}
-              >
-                <div
-                  style={{
-                    width: `${size}px`,
-                    height: `${size}px`,
-                    borderRadius: '999px',
-                    background: isLit ? litBg : 'var(--bg-card)',
-                    border: `2px solid ${isLit ? litBg : isStrong ? 'var(--ink-primary)' : 'var(--ink-muted)'}`,
-                    transform: isLit ? 'scale(1.18)' : 'scale(1)',
-                    boxShadow: isLit ? `0 0 12px ${litBg}66` : 'none',
-                    transition: 'transform 0.06s ease, background 0.06s ease',
-                  }}
-                />
-                <span
-                  style={{
-                    fontSize: '11px',
-                    fontWeight: isLit ? 700 : 500,
-                    color: isLit ? 'var(--ink-primary)' : 'var(--ink-muted)',
-                  }}
-                >
-                  {idx + 1}
-                </span>
+              <div key={idx} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+                <div style={{ width: `${size}px`, height: `${size}px`, borderRadius: '999px', background: isLit ? litBg : 'var(--bg-card)', border: `2px solid ${isLit ? litBg : isStrong ? 'var(--ink-primary)' : 'var(--ink-muted)'}`, transform: isLit ? 'scale(1.18)' : 'scale(1)', boxShadow: isLit ? `0 0 12px ${litBg}66` : 'none', transition: 'transform 0.06s ease, background 0.06s ease' }} />
+                <span style={{ fontSize: '11px', fontWeight: isLit ? 700 : 500, color: isLit ? 'var(--ink-primary)' : 'var(--ink-muted)' }}>{idx + 1}</span>
               </div>
             );
           })}
         </div>
 
-        {/* BPM slider & -/+ controls */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              type="button"
-              class="secondary-btn"
-              aria-label="减速 5 BPM"
-              onClick={() => adjustBpm(-5)}
-              style={{ padding: '7px 10px' }}
-            >
-              -5
-            </button>
-            <button
-              type="button"
-              class="secondary-btn"
-              aria-label="减速 1 BPM"
-              onClick={() => adjustBpm(-1)}
-              style={{ padding: '7px 11px' }}
-            >
-              -
-            </button>
-            <input
-              type="range"
-              aria-label="速度 BPM"
-              min={MIN_BPM}
-              max={MAX_BPM}
-              value={bpm}
-              onInput={(e) => setBpm(clampBpm(Number((e.target as HTMLInputElement).value)))}
-              style={{ flex: 1, accentColor: 'var(--ink-primary)' }}
-            />
-            <button
-              type="button"
-              class="secondary-btn"
-              aria-label="加速 1 BPM"
-              onClick={() => adjustBpm(1)}
-              style={{ padding: '7px 11px' }}
-            >
-              +
-            </button>
-            <button
-              type="button"
-              class="secondary-btn"
-              aria-label="加速 5 BPM"
-              onClick={() => adjustBpm(5)}
-              style={{ padding: '7px 10px' }}
-            >
-              +5
-            </button>
+            {([-5, -1] as const).map((d) => (
+              <button key={d} type="button" class="secondary-btn" aria-label={`减速 ${Math.abs(d)} BPM`} onClick={() => adjustBpm(d)} style={{ padding: '7px 10px' }}>
+                {d === -1 ? '-' : d}
+              </button>
+            ))}
+            <input type="range" aria-label="速度 BPM" min={MIN_BPM} max={MAX_BPM} value={bpm} onInput={(e) => setBpm(clampBpm(Number((e.target as HTMLInputElement).value)))} style={{ flex: 1, accentColor: 'var(--ink-primary)' }} />
+            {([1, 5] as const).map((d) => (
+              <button key={d} type="button" class="secondary-btn" aria-label={`加速 ${d} BPM`} onClick={() => adjustBpm(d)} style={{ padding: '7px 10px' }}>
+                {d === 1 ? '+' : `+${d}`}
+              </button>
+            ))}
           </div>
           <div class="row-between" style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
             <span>{MIN_BPM} BPM</span>
@@ -372,39 +778,24 @@ function MetronomePanel({ prefs }: { prefs: UserPreferences }) {
           </div>
         </div>
 
-        {/* Meter Chips */}
         <div>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ink-secondary)', marginBottom: '6px' }}>
-            拍号选择
-          </div>
+          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ink-secondary)', marginBottom: '6px' }}>拍号选择</div>
           <div class="chip-row">
             {METER_IDS.map((m) => (
-              <button
-                key={m}
-                type="button"
-                class={`chip ${meter === m ? 'active' : ''}`}
-                onClick={() => {
-                  triggerHaptic('tap');
-                  setMeter(m);
-                }}
-              >
+              <button key={m} type="button" class={`chip ${meter === m ? 'active' : ''}`} onClick={() => { triggerHaptic('tap'); setMeter(m); }}>
                 {m} 拍
               </button>
             ))}
           </div>
         </div>
 
-        {/* Start/Stop & Tap Tempo */}
         <div class="grid-2">
           <button
             type="button"
             data-testid="metro-toggle"
             class="primary-btn"
-            onClick={handleToggle}
-            style={{
-              padding: '13px 14px',
-              background: running ? 'var(--danger)' : 'var(--ink-primary)',
-            }}
+            onClick={() => { audioEngine.unlock(); triggerHaptic('tap'); setRunning((prev) => !prev); }}
+            style={{ padding: '13px 14px', background: running ? 'var(--danger)' : 'var(--ink-primary)' }}
           >
             {running ? '停止节拍器' : '开始打拍'}
           </button>
@@ -412,24 +803,9 @@ function MetronomePanel({ prefs }: { prefs: UserPreferences }) {
             type="button"
             data-testid="metro-tap"
             class="secondary-btn"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              handleTapTempo();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                handleTapTempo();
-              }
-            }}
-            style={{
-              padding: '10px 12px',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '2px',
-            }}
+            onPointerDown={(e) => { e.preventDefault(); handleTapTempo(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleTapTempo(); } }}
+            style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '2px' }}
           >
             <span style={{ fontSize: '14px', fontWeight: 700 }}>Tap 测速</span>
             <span style={{ fontSize: '11px', color: 'var(--ink-secondary)' }}>{tapHint}</span>
@@ -443,399 +819,106 @@ function MetronomePanel({ prefs }: { prefs: UserPreferences }) {
 /* ============================================================================
  * Module 2: 节奏视奏敲击 (Sight-Reading Rhythm Tap)
  * ========================================================================== */
-type SightPhase = 'idle' | 'countin' | 'playing' | 'summary';
-
 function SightRhythmPanel({ prefs, onUpdatePrefs }: RhythmPageProps) {
-  const [patternIdx, setPatternIdx] = useState<number>(0);
+  const [patternIdx, setPatternIdx] = useState(0);
   const [customPattern, setCustomPattern] = useState<RhythmPattern | null>(null);
-  const [bpm, setBpm] = useState<number>(75);
-  const [phase, setPhase] = useState<SightPhase>('idle');
-  const [countInBeat, setCountInBeat] = useState<number>(0);
-  const [playhead, setPlayhead] = useState<number | undefined>(undefined);
-  const [activeBeat, setActiveBeat] = useState<number | null>(null);
-  const [pressed, setPressed] = useState<boolean>(false);
-  const [lastEval, setLastEval] = useState<TapEvaluation | null>(null);
-  const [grades, setGrades] = useState<Map<number, TapGrade>>(() => new Map());
-  const [summary, setSummary] = useState<RhythmRoundSummary | null>(null);
+  const [bpm, setBpm] = useState(75);
+  const [pressed, setPressed] = useState(false);
 
   const pattern = customPattern ?? CURATED_RHYTHM_PATTERNS[patternIdx]!;
-
-  const stopSchedulerRef = useRef<(() => void) | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const phaseRef = useRef<SightPhase>('idle');
-  const expectedTimesRef = useRef<number[]>([]);
-  const matchedSetRef = useRef<Set<number>>(new Set());
-  const gradesRef = useRef<Map<number, TapGrade>>(new Map());
-  const extraTapsRef = useRef<number>(0);
-  const audioOffsetRef = useRef<number>(prefs.audioOffsetMs);
-  audioOffsetRef.current = prefs.audioOffsetMs;
-
-  const stopAll = useCallback(() => {
-    if (stopSchedulerRef.current) {
-      stopSchedulerRef.current();
-      stopSchedulerRef.current = null;
-    }
-    if (rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    phaseRef.current = 'idle';
-  }, []);
-
-  useEffect(() => {
-    return () => stopAll();
-  }, [stopAll]);
+  const playheadRef = useRef<HTMLDivElement | null>(null);
+  const session = useRhythmSession(1, prefs.audioOffsetMs);
 
   const startRound = useCallback(() => {
-    stopAll();
-    audioEngine.unlock();
-    triggerHaptic('tap');
+    session.start({
+      bpm,
+      meter: pattern.meter,
+      totalBeats: pattern.totalBeats,
+      tracks: [{ tokens: pattern.tokens, expectedBeats: pattern.expectedBeats, playheadRef }],
+    });
+  }, [bpm, pattern, session.start]);
 
-    const beatSec = 60 / bpm;
-    const totalBeats = pattern.totalBeats;
-    const countInStart = audioEngine.getCurrentTime() + 0.08;
-    const barStart = countInStart + totalBeats * beatSec;
-    const barDuration = totalBeats * beatSec;
-    const barEnd = barStart + barDuration + 0.22;
-
-    const events: ScheduledEvent[] = [];
-    // 1 bar count-in clicks
-    for (let i = 0; i < totalBeats; i++) {
-      events.push({
-        timeSec: countInStart + i * beatSec,
-        kind: 'click',
-        accent: getAccentForBeat(pattern.meter, i),
-      });
-    }
-    // 1 bar steady pulse clicks while user taps
-    for (let i = 0; i < totalBeats; i++) {
-      events.push({
-        timeSec: barStart + i * beatSec,
-        kind: 'click',
-        accent: i === 0 ? 'medium' : 'weak',
-      });
-    }
-
-    expectedTimesRef.current = pattern.expectedBeats.map((b) => barStart + b * beatSec);
-    matchedSetRef.current = new Set();
-    gradesRef.current = new Map();
-    extraTapsRef.current = 0;
-    setGrades(new Map());
-    setLastEval(null);
-    setSummary(null);
-    setCountInBeat(1);
-    setPlayhead(undefined);
-    setActiveBeat(null);
-    phaseRef.current = 'countin';
-    setPhase('countin');
-
-    stopSchedulerRef.current = startTimelineScheduler(events);
-
-    const loop = () => {
-      const now = audioEngine.getCurrentTime();
-      if (now < barStart) {
-        const cb = Math.min(totalBeats, Math.max(1, Math.floor((now - countInStart) / beatSec) + 1));
-        setCountInBeat(cb);
-        rafRef.current = window.requestAnimationFrame(loop);
-        return;
-      }
-      if (now <= barEnd) {
-        if (phaseRef.current !== 'playing') {
-          phaseRef.current = 'playing';
-          setPhase('playing');
-        }
-        const elapsed = now - barStart;
-        const progress = Math.min(1, Math.max(0, elapsed / barDuration));
-        setPlayhead(progress);
-        setActiveBeat(elapsed / beatSec);
-        rafRef.current = window.requestAnimationFrame(loop);
-        return;
-      }
-
-      // Finished round
-      stopAll();
-      const roundSummary = summarizeRhythmRound(
-        gradesRef.current,
-        pattern.expectedBeats.length,
-        extraTapsRef.current,
-      );
-      setPlayhead(undefined);
-      setActiveBeat(null);
-      setSummary(roundSummary);
-      phaseRef.current = 'summary';
-      setPhase('summary');
-    };
-
-    rafRef.current = window.requestAnimationFrame(loop);
-  }, [bpm, pattern, stopAll]);
-
-  const handleStop = () => {
-    stopAll();
-    setPhase('idle');
-    setPlayhead(undefined);
-    setActiveBeat(null);
+  const switchPattern = (nextCustom: RhythmPattern | null, advanceIdx: boolean) => {
+    session.stop(true);
+    setCustomPattern(nextCustom);
+    if (advanceIdx) setPatternIdx((prev) => (prev + 1) % CURATED_RHYTHM_PATTERNS.length);
   };
 
-  const handleTap = useCallback(() => {
-    audioEngine.unlock();
-    audioEngine.playNote(72, { durationSec: 0.14, velocity: 0.65 });
+  const handleTap = useCallback(() => session.tap(0, 72), [session.tap]);
 
-    if (phaseRef.current !== 'playing' && phaseRef.current !== 'countin') {
-      triggerHaptic('tap');
-      return;
-    }
+  useKeyTapShortcuts([
+    {
+      code: 'Space',
+      canTrigger: () => session.canScore(0),
+      onDown: () => { setPressed(true); handleTap(); },
+      onUp: () => setPressed(false),
+    },
+  ]);
 
-    const tapTime = audioEngine.getCurrentTime();
-    const res = evaluateRhythmTap(
-      tapTime,
-      expectedTimesRef.current,
-      matchedSetRef.current,
-      audioOffsetRef.current,
-    );
-
-    if (res.matchedIndex !== null) {
-      matchedSetRef.current.add(res.matchedIndex);
-      gradesRef.current.set(res.matchedIndex, res.grade);
-      setGrades(new Map(gradesRef.current));
-      triggerHaptic(res.grade === 'perfect' ? 'success' : 'tap');
-    } else if (phaseRef.current === 'playing') {
-      extraTapsRef.current += 1;
-      triggerHaptic('error');
-    } else {
-      triggerHaptic('tap');
-    }
-    setLastEval(res);
-  }, []);
-
-  // Spacebar shortcut
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || e.repeat) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (phaseRef.current === 'playing' || phaseRef.current === 'countin') {
-        e.preventDefault();
-        setPressed(true);
-        handleTap();
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') setPressed(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [handleTap]);
-
-  const selectNextPattern = () => {
-    stopAll();
-    setCustomPattern(null);
-    setPatternIdx((prev) => (prev + 1) % CURATED_RHYTHM_PATTERNS.length);
-    setPhase('idle');
-    setSummary(null);
-    setLastEval(null);
-    setGrades(new Map());
-    setPlayhead(undefined);
-    setActiveBeat(null);
-  };
-
-  const generateRandom = () => {
-    stopAll();
-    const meterId = `${pattern.meter[0]}/${pattern.meter[1]}` as MeterId;
-    setCustomPattern(generateRhythmPattern(METERS[meterId] ? meterId : '4/4'));
-    setPhase('idle');
-    setSummary(null);
-    setLastEval(null);
-    setGrades(new Map());
-    setPlayhead(undefined);
-    setActiveBeat(null);
-  };
-
+  const grades = session.grades[0]!;
+  const lastEval = session.lastEvals[0];
+  const summary = session.summaries[0];
   const staffNotes = useMemo(
-    () => tokensToStaffNotes(pattern.tokens, grades, activeBeat, phase === 'summary'),
-    [pattern.tokens, grades, activeBeat, phase],
+    () => tokensToStaffNotes(pattern.tokens, grades, session.activeTokens[0] ?? null, session.phase === 'summary'),
+    [pattern.tokens, grades, session.activeTokens, session.phase],
   );
-
-  const isRunning = phase === 'countin' || phase === 'playing';
+  const meterId = `${pattern.meter[0]}/${pattern.meter[1]}` as MeterId;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+    <div style={S_COL12}>
+      <RhythmMuteBanner muted={prefs.muted} message="当前为静音模式，开启声音可听预备拍节拍声" onUnmute={() => onUpdatePrefs({ muted: false })} />
+
+      <div class="paper-card" style={S_COL10}>
         <div class="row-between">
           <div>
             <h2 class="section-title">{pattern.nameZh}</h2>
-            <p class="section-sub">
-              {pattern.meter[0]}/{pattern.meter[1]} 拍 · 共 {pattern.expectedBeats.length} 次敲击
-            </p>
+            <p class="section-sub">{pattern.meter[0]}/{pattern.meter[1]} 拍 · 共 {pattern.expectedBeats.length} 次敲击</p>
           </div>
           <div class="row-wrap" style={{ gap: '6px' }}>
-            <button type="button" class="pill-btn" onClick={generateRandom}>
-              随机生成
-            </button>
-            <button type="button" class="pill-btn" onClick={selectNextPattern}>
-              换一条
-            </button>
+            <button type="button" class="pill-btn" onClick={() => switchPattern(generateRhythmPattern(METERS[meterId] ? meterId : '4/4'), false)}>随机生成</button>
+            <button type="button" class="pill-btn" onClick={() => switchPattern(null, true)}>换一条</button>
           </div>
         </div>
 
-        {/* Rhythm Staff */}
-        <div
-          style={{
-            background: '#fffdf9',
-            border: '1px solid var(--border-soft)',
-            borderRadius: 'var(--radius-md)',
-            padding: '6px 4px',
-          }}
-        >
-          <StaffView
-            mode="rhythm"
-            notes={staffNotes}
-            timeSignature={pattern.meter}
-            playheadProgress={playhead}
-            ariaLabel={`节奏视奏谱面：${pattern.nameZh}`}
-          />
-        </div>
+        <RhythmStaffWithPlayhead framed notes={staffNotes} timeSignature={pattern.meter} totalBeats={pattern.totalBeats} playheadRef={playheadRef} ariaLabel={`节奏视奏谱面：${pattern.nameZh}`} />
 
-        {/* Status / Live Feedback Row */}
         <div class="row-between" style={{ minHeight: '28px' }}>
           <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--ink-secondary)' }}>
-            {phase === 'idle' && '看准音符时值，点击开始后跟拍敲击'}
-            {phase === 'countin' && (
-              <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
-                预备拍：{countInBeat} / {pattern.totalBeats}
-              </span>
-            )}
-            {phase === 'playing' && <span style={{ color: 'var(--success)' }}>演奏中 · 跟着红线敲！</span>}
-            {phase === 'summary' && '本轮完成！绿色=准确，蓝色=稍早/稍晚，红色=漏敲'}
+            {session.phase === 'idle' && '看准音符时值，点击开始后跟拍敲击'}
+            {session.phase === 'countin' && <span style={{ color: 'var(--accent)', fontWeight: 700 }}>预备拍：{session.beatDisplay} / {pattern.totalBeats}</span>}
+            {session.phase === 'playing' && <span style={{ color: 'var(--success)' }}>演奏中 · 跟着红线敲！</span>}
+            {session.phase === 'summary' && '本轮完成！绿色=准确，蓝色=稍早/稍晚，红色=漏敲'}
           </div>
-          {lastEval && (
-            <span
-              style={{
-                ...gradeBadgeStyle(lastEval.grade),
-                border: '1px solid',
-                borderRadius: '999px',
-                padding: '3px 10px',
-                fontSize: '12px',
-                fontWeight: 700,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {formatTapFeedback(lastEval)}
-            </span>
-          )}
+          {lastEval && <TapFeedbackBadge evalResult={lastEval} />}
         </div>
 
-        {/* BPM selector + Bluetooth Audio Offset */}
-        <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-          <div class="chip-row">
-            {[60, 75, 90].map((v) => (
-              <button
-                key={v}
-                type="button"
-                class={`chip ${bpm === v ? 'active' : ''}`}
-                disabled={isRunning}
-                onClick={() => setBpm(v)}
-              >
-                {v} BPM
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            class="primary-btn"
-            onClick={(e) => {
-              (e.currentTarget as HTMLButtonElement).blur();
-              if (isRunning) handleStop();
-              else startRound();
-            }}
-            style={{
-              background: isRunning ? 'var(--danger)' : 'var(--ink-primary)',
-              padding: '9px 14px',
-            }}
-          >
-            {isRunning ? '停止' : '开始（含 1 小节预备拍）'}
-          </button>
-        </div>
-
-        {/* Audio Offset Slider */}
-        <div
-          style={{
-            background: 'var(--bg-subtle)',
-            borderRadius: 'var(--radius-sm)',
-            padding: '8px 10px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '4px',
-          }}
-        >
-          <div class="row-between" style={{ fontSize: '12px' }}>
-            <span style={{ fontWeight: 600, color: 'var(--ink-secondary)' }}>
-              蓝牙/音频延迟补偿：{prefs.audioOffsetMs > 0 ? `+${prefs.audioOffsetMs}` : prefs.audioOffsetMs} ms
-            </span>
-            {prefs.audioOffsetMs !== 0 && (
-              <button
-                type="button"
-                class="pill-btn"
-                style={{ padding: '2px 8px', fontSize: '11px' }}
-                onClick={() => onUpdatePrefs({ audioOffsetMs: 0 })}
-              >
-                归零
-              </button>
-            )}
-          </div>
-          <input
-            type="range"
-            aria-label="音频延迟补偿毫秒"
-            min={-150}
-            max={150}
-            step={5}
-            value={prefs.audioOffsetMs}
-            onInput={(e) => onUpdatePrefs({ audioOffsetMs: Number((e.target as HTMLInputElement).value) })}
-            style={{ width: '100%', accentColor: 'var(--accent)' }}
-          />
-        </div>
+        <RhythmControlBar
+          presets={[60, 75, 90]}
+          bpm={bpm}
+          isRunning={session.isRunning}
+          offsetMs={prefs.audioOffsetMs}
+          ctaLabel={session.isRunning ? '停止' : '开始（含 1 小节预备拍）'}
+          onSelectBpm={setBpm}
+          onChangeOffset={(audioOffsetMs) => onUpdatePrefs({ audioOffsetMs })}
+          onToggleRun={() => (session.isRunning ? session.stop() : startRound())}
+        />
       </div>
 
-      {/* Big Tap Pad */}
-      <button
-        type="button"
-        data-testid="rhythm-tap-pad"
-        class={`tap-pad ${pressed ? 'pressed' : ''}`}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          setPressed(true);
-          handleTap();
-        }}
-        onPointerUp={() => setPressed(false)}
-        onPointerCancel={() => setPressed(false)}
-        onPointerLeave={() => setPressed(false)}
-      >
-        <span>{phase === 'countin' ? `准备... ${countInBeat}` : '点击这里敲击节奏'}</span>
-        <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--ink-secondary)' }}>
-          支持手指连敲 / 键盘 Space 空格键
-        </span>
-      </button>
+      <TapPadButton
+        testId="rhythm-tap-pad"
+        pressed={pressed}
+        onPressedChange={setPressed}
+        onTap={handleTap}
+        title={session.phase === 'countin' ? `准备... ${session.beatDisplay}` : '点击这里敲击节奏'}
+        subtitle="支持手指连敲 / 键盘 Space 空格键"
+      />
 
-      {/* Round Summary */}
-      {phase === 'summary' && summary && (
-        <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+      {session.phase === 'summary' && summary && (
+        <div class="paper-card" style={S_COL10}>
           <div class="row-between">
             <h3 class="section-title">本轮成绩</h3>
-            <span
-              style={{
-                fontSize: '13px',
-                fontWeight: 700,
-                color: summary.accuracyPercent >= 80 ? 'var(--success)' : 'var(--amber)',
-              }}
-            >
-              {summary.accuracyPercent >= 90
-                ? '节奏稳健！'
-                : summary.accuracyPercent >= 70
-                  ? '不错，继续巩固'
-                  : '放慢速度再试一次'}
+            <span style={{ fontSize: '13px', fontWeight: 700, color: summary.accuracyPercent >= 80 ? 'var(--success)' : 'var(--amber)' }}>
+              {summary.accuracyPercent >= 90 ? '节奏稳健！' : summary.accuracyPercent >= 70 ? '不错，继续巩固' : '放慢速度再试一次'}
             </span>
           </div>
           <div class="stat-grid">
@@ -844,9 +927,7 @@ function SightRhythmPanel({ prefs, onUpdatePrefs }: RhythmPageProps) {
               <div class="stat-lbl">综合准确度</div>
             </div>
             <div class="stat-tile">
-              <div class="stat-val" style={{ color: 'var(--success)' }}>
-                {summary.perfectCount}/{summary.totalExpected}
-              </div>
+              <div class="stat-val" style={{ color: 'var(--success)' }}>{summary.perfectCount}/{summary.totalExpected}</div>
               <div class="stat-lbl">精准命中</div>
             </div>
             <div class="stat-tile">
@@ -857,12 +938,8 @@ function SightRhythmPanel({ prefs, onUpdatePrefs }: RhythmPageProps) {
             </div>
           </div>
           <div class="grid-2">
-            <button type="button" class="secondary-btn" onClick={startRound}>
-              再练一次
-            </button>
-            <button type="button" class="primary-btn" onClick={selectNextPattern}>
-              下一条节奏
-            </button>
+            <button type="button" class="secondary-btn" onClick={startRound}>再练一次</button>
+            <button type="button" class="primary-btn" onClick={() => switchPattern(null, true)}>下一条节奏</button>
           </div>
         </div>
       )}
@@ -873,331 +950,83 @@ function SightRhythmPanel({ prefs, onUpdatePrefs }: RhythmPageProps) {
 /* ============================================================================
  * Module 3: 节奏模仿敲击 (Echo Rhythm Tap)
  * ========================================================================== */
-type EchoPhase = 'idle' | 'countin' | 'demo' | 'turn' | 'summary';
-
 function EchoRhythmPanel({ prefs, onUpdatePrefs }: RhythmPageProps) {
-  const [patternIdx, setPatternIdx] = useState<number>(3); // Start with engaging quarter+eighth pattern
+  const [patternIdx, setPatternIdx] = useState(3);
   const [customPattern, setCustomPattern] = useState<RhythmPattern | null>(null);
-  const [bpm, setBpm] = useState<number>(75);
-  const [phase, setPhase] = useState<EchoPhase>('idle');
-  const [beatDisplay, setBeatDisplay] = useState<number>(0);
-  const [playhead, setPlayhead] = useState<number | undefined>(undefined);
-  const [pressed, setPressed] = useState<boolean>(false);
-  const [lastEval, setLastEval] = useState<TapEvaluation | null>(null);
-  const [grades, setGrades] = useState<Map<number, TapGrade>>(() => new Map());
-  const [deltas, setDeltas] = useState<Map<number, number>>(() => new Map());
-  const [summary, setSummary] = useState<RhythmRoundSummary | null>(null);
+  const [bpm, setBpm] = useState(75);
+  const [pressed, setPressed] = useState(false);
 
   const pattern = customPattern ?? CURATED_RHYTHM_PATTERNS[patternIdx]!;
-
-  const stopSchedulerRef = useRef<(() => void) | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const phaseRef = useRef<EchoPhase>('idle');
-  const expectedTimesRef = useRef<number[]>([]);
-  const matchedSetRef = useRef<Set<number>>(new Set());
-  const gradesRef = useRef<Map<number, TapGrade>>(new Map());
-  const deltasRef = useRef<Map<number, number>>(new Map());
-  const extraTapsRef = useRef<number>(0);
-  const audioOffsetRef = useRef<number>(prefs.audioOffsetMs);
-  audioOffsetRef.current = prefs.audioOffsetMs;
-
-  const stopAll = useCallback(() => {
-    if (stopSchedulerRef.current) {
-      stopSchedulerRef.current();
-      stopSchedulerRef.current = null;
-    }
-    if (rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    phaseRef.current = 'idle';
-  }, []);
-
-  useEffect(() => {
-    return () => stopAll();
-  }, [stopAll]);
+  const session = useRhythmSession(1, prefs.audioOffsetMs);
 
   const startEcho = useCallback(() => {
-    stopAll();
-    audioEngine.unlock();
-    triggerHaptic('tap');
+    session.start({
+      bpm,
+      meter: pattern.meter,
+      totalBeats: pattern.totalBeats,
+      tracks: [{ expectedBeats: pattern.expectedBeats }],
+      withDemo: true,
+    });
+  }, [bpm, pattern, session.start]);
 
-    const beatSec = 60 / bpm;
-    const totalBeats = pattern.totalBeats;
-    const barDuration = totalBeats * beatSec;
-
-    const countInStart = audioEngine.getCurrentTime() + 0.08;
-    const demoStart = countInStart + barDuration;
-    const turnStart = demoStart + barDuration;
-    const turnEnd = turnStart + barDuration + 0.22;
-
-    const events: ScheduledEvent[] = [];
-    // Bar 1: Count-in clicks
-    for (let i = 0; i < totalBeats; i++) {
-      events.push({
-        timeSec: countInStart + i * beatSec,
-        kind: 'click',
-        accent: getAccentForBeat(pattern.meter, i),
-      });
-    }
-    // Bar 2: Demo rhythm (soft pulse + distinct pitched rhythm notes)
-    for (let i = 0; i < totalBeats; i++) {
-      events.push({
-        timeSec: demoStart + i * beatSec,
-        kind: 'click',
-        accent: 'weak',
-      });
-    }
-    for (const beatOffset of pattern.expectedBeats) {
-      events.push({
-        timeSec: demoStart + beatOffset * beatSec,
-        kind: 'note',
-        midi: 76, // E5 clear percussive tone
-        durationSec: 0.22,
-        velocity: 0.88,
-      });
-    }
-    // Bar 3: User's turn (steady clicks to keep pulse)
-    for (let i = 0; i < totalBeats; i++) {
-      events.push({
-        timeSec: turnStart + i * beatSec,
-        kind: 'click',
-        accent: i === 0 ? 'medium' : 'weak',
-      });
-    }
-
-    expectedTimesRef.current = pattern.expectedBeats.map((b) => turnStart + b * beatSec);
-    matchedSetRef.current = new Set();
-    gradesRef.current = new Map();
-    deltasRef.current = new Map();
-    extraTapsRef.current = 0;
-    setGrades(new Map());
-    setDeltas(new Map());
-    setLastEval(null);
-    setSummary(null);
-    setBeatDisplay(1);
-    setPlayhead(undefined);
-    phaseRef.current = 'countin';
-    setPhase('countin');
-
-    stopSchedulerRef.current = startTimelineScheduler(events);
-
-    const loop = () => {
-      const now = audioEngine.getCurrentTime();
-      if (now < demoStart) {
-        const b = Math.min(totalBeats, Math.max(1, Math.floor((now - countInStart) / beatSec) + 1));
-        setBeatDisplay(b);
-        rafRef.current = window.requestAnimationFrame(loop);
-        return;
-      }
-      if (now < turnStart) {
-        if (phaseRef.current !== 'demo') {
-          phaseRef.current = 'demo';
-          setPhase('demo');
-        }
-        const b = Math.min(totalBeats, Math.max(1, Math.floor((now - demoStart) / beatSec) + 1));
-        setBeatDisplay(b);
-        rafRef.current = window.requestAnimationFrame(loop);
-        return;
-      }
-      if (now <= turnEnd) {
-        if (phaseRef.current !== 'turn') {
-          phaseRef.current = 'turn';
-          setPhase('turn');
-        }
-        const elapsed = now - turnStart;
-        const b = Math.min(totalBeats, Math.max(1, Math.floor(elapsed / beatSec) + 1));
-        setBeatDisplay(b);
-        setPlayhead(Math.min(1, Math.max(0, elapsed / barDuration)));
-        rafRef.current = window.requestAnimationFrame(loop);
-        return;
-      }
-
-      stopAll();
-      const roundSummary = summarizeRhythmRound(
-        gradesRef.current,
-        pattern.expectedBeats.length,
-        extraTapsRef.current,
-      );
-      setPlayhead(undefined);
-      setSummary(roundSummary);
-      phaseRef.current = 'summary';
-      setPhase('summary');
-    };
-
-    rafRef.current = window.requestAnimationFrame(loop);
-  }, [bpm, pattern, stopAll]);
-
-  const handleStop = () => {
-    stopAll();
-    setPhase('idle');
-    setPlayhead(undefined);
+  const switchPattern = (nextCustom: RhythmPattern | null, advanceIdx: boolean) => {
+    session.stop(true);
+    setCustomPattern(nextCustom);
+    if (advanceIdx) setPatternIdx((prev) => (prev + 1) % CURATED_RHYTHM_PATTERNS.length);
   };
 
-  const handleTap = useCallback(() => {
-    audioEngine.unlock();
-    audioEngine.playNote(72, { durationSec: 0.14, velocity: 0.65 });
+  const handleTap = useCallback(() => session.tap(0, 72), [session.tap]);
 
-    if (phaseRef.current !== 'turn') {
-      triggerHaptic('tap');
-      return;
-    }
+  useKeyTapShortcuts([
+    {
+      code: 'Space',
+      canTrigger: () => session.canScore(0),
+      onDown: () => { setPressed(true); handleTap(); },
+      onUp: () => setPressed(false),
+    },
+  ]);
 
-    const tapTime = audioEngine.getCurrentTime();
-    const res = evaluateRhythmTap(
-      tapTime,
-      expectedTimesRef.current,
-      matchedSetRef.current,
-      audioOffsetRef.current,
-    );
-
-    if (res.matchedIndex !== null) {
-      matchedSetRef.current.add(res.matchedIndex);
-      gradesRef.current.set(res.matchedIndex, res.grade);
-      deltasRef.current.set(res.matchedIndex, res.deltaMs);
-      setGrades(new Map(gradesRef.current));
-      setDeltas(new Map(deltasRef.current));
-      triggerHaptic(res.grade === 'perfect' ? 'success' : 'tap');
-    } else {
-      extraTapsRef.current += 1;
-      triggerHaptic('error');
-    }
-    setLastEval(res);
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || e.repeat) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (phaseRef.current === 'turn') {
-        e.preventDefault();
-        setPressed(true);
-        handleTap();
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') setPressed(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [handleTap]);
-
-  const nextPattern = () => {
-    stopAll();
-    setCustomPattern(null);
-    setPatternIdx((prev) => (prev + 1) % CURATED_RHYTHM_PATTERNS.length);
-    setPhase('idle');
-    setSummary(null);
-    setLastEval(null);
-    setGrades(new Map());
-    setDeltas(new Map());
-  };
-
-  const randomPattern = () => {
-    stopAll();
-    setCustomPattern(generateRhythmPattern('4/4'));
-    setPhase('idle');
-    setSummary(null);
-    setLastEval(null);
-    setGrades(new Map());
-    setDeltas(new Map());
-  };
-
-  const revealedStaffNotes = useMemo(
-    () => tokensToStaffNotes(pattern.tokens, grades, null, true),
-    [pattern.tokens, grades],
-  );
-
-  const isRunning = phase === 'countin' || phase === 'demo' || phase === 'turn';
+  const grades = session.grades[0]!;
+  const deltas = session.deltas[0]!;
+  const lastEval = session.lastEvals[0];
+  const summary = session.summaries[0];
+  const revealedStaffNotes = useMemo(() => tokensToStaffNotes(pattern.tokens, grades, null, true), [pattern.tokens, grades]);
+  const isTurn = session.phase === 'playing';
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      {prefs.muted && (
-        <div class="banner-warn">
-          <span>当前为静音模式，模仿敲击需要先听示范音哦！</span>
-          <button
-            type="button"
-            class="pill-btn"
-            onClick={() => onUpdatePrefs({ muted: false })}
-          >
-            开启声音
-          </button>
-        </div>
-      )}
+    <div style={S_COL12}>
+      <RhythmMuteBanner muted={prefs.muted} message="当前为静音模式，模仿敲击需要先听示范音哦！" onUnmute={() => onUpdatePrefs({ muted: false })} />
 
-      <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <div class="paper-card" style={S_COL12}>
         <div class="row-between">
           <div>
             <h2 class="section-title">节奏模仿敲击</h2>
-            <p class="section-sub">
-              {pattern.meter[0]}/{pattern.meter[1]} 拍 · 先盲听 1 小节，再凭听觉复现
-            </p>
+            <p class="section-sub">{pattern.meter[0]}/{pattern.meter[1]} 拍 · 先盲听 1 小节，再凭听觉复现</p>
           </div>
           <div class="row-wrap" style={{ gap: '6px' }}>
-            <button type="button" class="pill-btn" onClick={randomPattern}>
-              随机出题
-            </button>
-            <button type="button" class="pill-btn" onClick={nextPattern}>
-              换一题
-            </button>
+            <button type="button" class="pill-btn" onClick={() => switchPattern(generateRhythmPattern('4/4'), false)}>随机出题</button>
+            <button type="button" class="pill-btn" onClick={() => switchPattern(null, true)}>换一题</button>
           </div>
         </div>
 
-        {/* Hidden Staff Curtain vs Revealed Staff */}
-        {phase !== 'summary' ? (
-          <div
-            style={{
-              background: 'var(--bg-subtle)',
-              border: '1px dashed var(--border-soft)',
-              borderRadius: 'var(--radius-md)',
-              padding: '22px 14px',
-              textAlign: 'center',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: '8px',
-            }}
-          >
+        {session.phase !== 'summary' ? (
+          <div style={{ background: 'var(--bg-subtle)', border: '1px dashed var(--border-soft)', borderRadius: 'var(--radius-md)', padding: '22px 14px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
             <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--ink-primary)' }}>
-              {phase === 'idle' && '谱面已隐藏 · 先听示范...'}
-              {phase === 'countin' && `预备拍 ${beatDisplay} / ${pattern.totalBeats}`}
-              {phase === 'demo' && `先听示范...（第 ${beatDisplay} 拍）`}
-              {phase === 'turn' && `轮到你敲！（第 ${beatDisplay} 拍）`}
+              {session.phase === 'idle' && '谱面已隐藏 · 先听示范...'}
+              {session.phase === 'countin' && `预备拍 ${session.beatDisplay} / ${pattern.totalBeats}`}
+              {session.phase === 'demo' && `先听示范...（第 ${session.beatDisplay} 拍）`}
+              {isTurn && `轮到你敲！（第 ${session.beatDisplay} 拍）`}
             </div>
             <div style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
-              {phase === 'turn'
-                ? '跟着节拍，把刚才听到的节奏敲出来'
-                : '完成后会自动揭晓节奏谱面与逐拍误差报告'}
+              {isTurn ? '跟着节拍，把刚才听到的节奏敲出来' : '完成后会自动揭晓节奏谱面与逐拍误差报告'}
             </div>
-            {/* Beat progress dots during active phases */}
-            {isRunning && (
+            {session.isRunning && (
               <div style={{ display: 'flex', gap: '10px', marginTop: '4px' }}>
                 {Array.from({ length: pattern.totalBeats }, (_, i) => {
-                  const active = beatDisplay === i + 1;
-                  const dotColor =
-                    phase === 'demo'
-                      ? 'var(--amber)'
-                      : phase === 'turn'
-                        ? 'var(--success)'
-                        : 'var(--accent)';
+                  const active = session.beatDisplay === i + 1;
+                  const dotColor = session.phase === 'demo' ? 'var(--amber)' : isTurn ? 'var(--success)' : 'var(--accent)';
                   return (
-                    <div
-                      key={i}
-                      style={{
-                        width: '14px',
-                        height: '14px',
-                        borderRadius: '999px',
-                        background: active ? dotColor : 'var(--bg-card)',
-                        border: `2px solid ${active ? dotColor : 'var(--ink-muted)'}`,
-                        transform: active ? 'scale(1.2)' : 'scale(1)',
-                        transition: 'transform 0.08s',
-                      }}
-                    />
+                    <div key={i} style={{ width: '14px', height: '14px', borderRadius: '999px', background: active ? dotColor : 'var(--bg-card)', border: `2px solid ${active ? dotColor : 'var(--ink-muted)'}`, transform: active ? 'scale(1.2)' : 'scale(1)', transition: 'transform 0.08s' }} />
                   );
                 })}
               </div>
@@ -1206,158 +1035,78 @@ function EchoRhythmPanel({ prefs, onUpdatePrefs }: RhythmPageProps) {
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <div class="row-between">
-              <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--ink-primary)' }}>
-                揭晓答案：{pattern.nameZh}
-              </span>
-              {summary && (
-                <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--success)' }}>
-                  准确度 {summary.accuracyPercent}%
-                </span>
-              )}
+              <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--ink-primary)' }}>揭晓答案：{pattern.nameZh}</span>
+              {summary && <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--success)' }}>准确度 {summary.accuracyPercent}%</span>}
             </div>
-            <div
-              style={{
-                background: '#fffdf9',
-                border: '1px solid var(--border-soft)',
-                borderRadius: 'var(--radius-md)',
-                padding: '6px 4px',
-              }}
-            >
-              <StaffView
-                mode="rhythm"
-                notes={revealedStaffNotes}
-                timeSignature={pattern.meter}
-                ariaLabel={`模仿节奏揭晓谱面：${pattern.nameZh}`}
-              />
-            </div>
+            <RhythmStaffWithPlayhead framed notes={revealedStaffNotes} timeSignature={pattern.meter} totalBeats={pattern.totalBeats} ariaLabel={`模仿节奏揭晓谱面：${pattern.nameZh}`} />
           </div>
         )}
 
-        {/* Controls */}
-        <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-          <div class="chip-row">
-            {[60, 75, 90].map((v) => (
-              <button
-                key={v}
-                type="button"
-                class={`chip ${bpm === v ? 'active' : ''}`}
-                disabled={isRunning}
-                onClick={() => setBpm(v)}
-              >
-                {v} BPM
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            class="primary-btn"
-            onClick={(e) => {
-              (e.currentTarget as HTMLButtonElement).blur();
-              if (isRunning) handleStop();
-              else startEcho();
-            }}
-            style={{
-              background: isRunning ? 'var(--danger)' : 'var(--ink-primary)',
-              padding: '9px 14px',
-            }}
-          >
-            {isRunning ? '停止' : '听示范并开始'}
-          </button>
-        </div>
+        <RhythmControlBar
+          presets={[60, 75, 90]}
+          bpm={bpm}
+          isRunning={session.isRunning}
+          offsetMs={prefs.audioOffsetMs}
+          ctaLabel={session.isRunning ? '停止' : '听示范并开始'}
+          onSelectBpm={setBpm}
+          onChangeOffset={(audioOffsetMs) => onUpdatePrefs({ audioOffsetMs })}
+          onToggleRun={() => (session.isRunning ? session.stop() : startEcho())}
+        />
 
-        {/* Live Tap Feedback during user turn */}
-        {phase === 'turn' && lastEval && (
+        {(isTurn || session.phase === 'demo') && lastEval && (
           <div class="row-between">
             <span style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>实时敲击判定</span>
-            <span
-              style={{
-                ...gradeBadgeStyle(lastEval.grade),
-                border: '1px solid',
-                borderRadius: '999px',
-                padding: '3px 10px',
-                fontSize: '12px',
-                fontWeight: 700,
-              }}
-            >
-              {formatTapFeedback(lastEval)}
-            </span>
+            <TapFeedbackBadge evalResult={lastEval} />
           </div>
         )}
       </div>
 
-      {/* Tap Pad */}
-      <button
-        type="button"
-        data-testid="echo-tap-pad"
-        class={`tap-pad ${pressed ? 'pressed' : ''}`}
+      <TapPadButton
+        testId="echo-tap-pad"
+        pressed={pressed}
+        onPressedChange={setPressed}
+        onTap={handleTap}
         style={{
-          borderColor: phase === 'turn' ? 'var(--success)' : 'var(--ink-primary)',
-          background: phase === 'turn' && !pressed ? 'var(--success-soft)' : undefined,
+          borderColor: isTurn ? 'var(--success)' : 'var(--ink-primary)',
+          background: isTurn && !pressed ? 'var(--success-soft)' : undefined,
         }}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          setPressed(true);
-          handleTap();
-        }}
-        onPointerUp={() => setPressed(false)}
-        onPointerCancel={() => setPressed(false)}
-        onPointerLeave={() => setPressed(false)}
-      >
-        <span>
-          {phase === 'turn'
+        title={
+          isTurn
             ? '轮到你敲！点这里复现节奏'
-            : phase === 'demo'
+            : session.phase === 'demo'
               ? '先听示范，先不要敲...'
-              : phase === 'countin'
-                ? `预备拍 ${beatDisplay}...`
-                : '模仿敲击区'}
-        </span>
-        <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--ink-secondary)' }}>
-          {playhead !== undefined ? `进度 ${Math.round(playhead * 100)}%` : '支持触控敲击 / 空格键'}
-        </span>
-      </button>
+              : session.phase === 'countin'
+                ? `预备拍 ${session.beatDisplay}...`
+                : '模仿敲击区'
+        }
+        subtitle={isTurn ? `第 ${session.beatDisplay} / ${pattern.totalBeats} 拍` : '支持触控敲击 / 空格键'}
+      />
 
-      {/* Per-Beat Accuracy Report after Reveal */}
-      {phase === 'summary' && summary && (
-        <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+      {session.phase === 'summary' && summary && (
+        <div class="paper-card" style={S_COL10}>
           <h3 class="section-title">逐拍误差报告</h3>
           <div class="chip-row">
             {pattern.expectedBeats.map((beatOffset, idx) => {
               const g = grades.get(idx) ?? 'miss';
               const d = deltas.get(idx);
-              const style = gradeBadgeStyle(g);
               const text =
                 g === 'miss'
                   ? '漏敲'
                   : g === 'perfect'
-                    ? `准 ${d !== undefined && d > 0 ? `+${d}` : d ?? 0}ms`
+                    ? `准 ${d !== undefined && d > 0 ? `+${d}` : (d ?? 0)}ms`
                     : g === 'early'
                       ? `早 ${d ?? 0}ms`
                       : `晚 +${d ?? 0}ms`;
               return (
-                <span
-                  key={idx}
-                  style={{
-                    ...style,
-                    border: '1px solid',
-                    borderRadius: '8px',
-                    padding: '5px 9px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                  }}
-                >
+                <span key={idx} style={{ ...gradeBadgeStyle(g), border: '1px solid', borderRadius: '8px', padding: '5px 9px', fontSize: '12px', fontWeight: 600 }}>
                   拍 {formatBeatLabel(beatOffset)}：{text}
                 </span>
               );
             })}
           </div>
           <div class="grid-2">
-            <button type="button" class="secondary-btn" onClick={startEcho}>
-              重听再练
-            </button>
-            <button type="button" class="primary-btn" onClick={nextPattern}>
-              下一条节奏
-            </button>
+            <button type="button" class="secondary-btn" onClick={startEcho}>重听再练</button>
+            <button type="button" class="primary-btn" onClick={() => switchPattern(null, true)}>下一条节奏</button>
           </div>
         </div>
       )}
@@ -1368,250 +1117,65 @@ function EchoRhythmPanel({ prefs, onUpdatePrefs }: RhythmPageProps) {
 /* ============================================================================
  * Module 4: 双手节奏分家 (Two-Hand Independence)
  * ========================================================================== */
-type TwoHandPhase = 'idle' | 'countin' | 'playing' | 'summary';
-
-function TwoHandPanel({ prefs }: { prefs: UserPreferences }) {
-  const [drillIdx, setDrillIdx] = useState<number>(0);
+function TwoHandPanel({ prefs, onUpdatePrefs }: RhythmPageProps) {
+  const [drillIdx, setDrillIdx] = useState(0);
   const drill: TwoHandDrill = TWO_HAND_DRILLS[drillIdx]!;
-  const [bpm, setBpm] = useState<number>(drill.defaultBpm);
-  const [phase, setPhase] = useState<TwoHandPhase>('idle');
-  const [countInBeat, setCountInBeat] = useState<number>(0);
-  const [playhead, setPlayhead] = useState<number | undefined>(undefined);
-  const [activeBeat, setActiveBeat] = useState<number | null>(null);
+  const [bpm, setBpm] = useState(drill.defaultBpm);
+  const [leftPressed, setLeftPressed] = useState(false);
+  const [rightPressed, setRightPressed] = useState(false);
 
-  const [leftPressed, setLeftPressed] = useState<boolean>(false);
-  const [rightPressed, setRightPressed] = useState<boolean>(false);
-  const [leftEval, setLeftEval] = useState<TapEvaluation | null>(null);
-  const [rightEval, setRightEval] = useState<TapEvaluation | null>(null);
-  const [leftGrades, setLeftGrades] = useState<Map<number, TapGrade>>(() => new Map());
-  const [rightGrades, setRightGrades] = useState<Map<number, TapGrade>>(() => new Map());
-  const [leftSummary, setLeftSummary] = useState<RhythmRoundSummary | null>(null);
-  const [rightSummary, setRightSummary] = useState<RhythmRoundSummary | null>(null);
-
-  const stopSchedulerRef = useRef<(() => void) | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const phaseRef = useRef<TwoHandPhase>('idle');
-
-  const leftPointersRef = useRef<Set<number>>(new Set());
-  const rightPointersRef = useRef<Set<number>>(new Set());
-
-  const leftExpectedRef = useRef<number[]>([]);
-  const rightExpectedRef = useRef<number[]>([]);
-  const leftMatchedRef = useRef<Set<number>>(new Set());
-  const rightMatchedRef = useRef<Set<number>>(new Set());
-  const leftGradesRef = useRef<Map<number, TapGrade>>(new Map());
-  const rightGradesRef = useRef<Map<number, TapGrade>>(new Map());
-  const leftExtraRef = useRef<number>(0);
-  const rightExtraRef = useRef<number>(0);
-
-  const audioOffsetRef = useRef<number>(prefs.audioOffsetMs);
-  audioOffsetRef.current = prefs.audioOffsetMs;
-
-  const stopAll = useCallback(() => {
-    if (stopSchedulerRef.current) {
-      stopSchedulerRef.current();
-      stopSchedulerRef.current = null;
-    }
-    if (rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    phaseRef.current = 'idle';
-  }, []);
-
-  useEffect(() => {
-    return () => stopAll();
-  }, [stopAll]);
+  const leftPlayheadRef = useRef<HTMLDivElement | null>(null);
+  const rightPlayheadRef = useRef<HTMLDivElement | null>(null);
+  const session = useRhythmSession(2, prefs.audioOffsetMs);
 
   const selectDrill = (idx: number) => {
-    stopAll();
+    session.stop(true);
     const next = TWO_HAND_DRILLS[idx]!;
     setDrillIdx(idx);
     setBpm(next.defaultBpm);
-    setPhase('idle');
-    setPlayhead(undefined);
-    setActiveBeat(null);
-    setLeftEval(null);
-    setRightEval(null);
-    setLeftGrades(new Map());
-    setRightGrades(new Map());
-    setLeftSummary(null);
-    setRightSummary(null);
   };
 
   const startRound = useCallback(() => {
-    stopAll();
-    audioEngine.unlock();
-    triggerHaptic('tap');
+    session.start({
+      bpm,
+      meter: drill.meter,
+      totalBeats: drill.totalBeats,
+      tracks: [
+        { tokens: drill.leftTokens, expectedBeats: drill.leftBeats, playheadRef: leftPlayheadRef },
+        { tokens: drill.rightTokens, expectedBeats: drill.rightBeats, playheadRef: rightPlayheadRef },
+      ],
+    });
+  }, [bpm, drill, session.start]);
 
-    const beatSec = 60 / bpm;
-    const totalBeats = drill.totalBeats;
-    const barDuration = totalBeats * beatSec;
+  const tapLeft = useCallback(() => session.tap(0, 48, 0.16, 0.68), [session.tap]);
+  const tapRight = useCallback(() => session.tap(1, 72, 0.16, 0.68), [session.tap]);
 
-    const countInStart = audioEngine.getCurrentTime() + 0.08;
-    const barStart = countInStart + barDuration;
-    const barEnd = barStart + barDuration + 0.22;
+  useKeyTapShortcuts([
+    { code: 'KeyF', onDown: () => { setLeftPressed(true); tapLeft(); }, onUp: () => setLeftPressed(false) },
+    { code: 'KeyJ', onDown: () => { setRightPressed(true); tapRight(); }, onUp: () => setRightPressed(false) },
+  ]);
 
-    const events: ScheduledEvent[] = [];
-    for (let i = 0; i < totalBeats; i++) {
-      events.push({
-        timeSec: countInStart + i * beatSec,
-        kind: 'click',
-        accent: getAccentForBeat(drill.meter, i),
-      });
-    }
-    for (let i = 0; i < totalBeats; i++) {
-      events.push({
-        timeSec: barStart + i * beatSec,
-        kind: 'click',
-        accent: i === 0 ? 'medium' : 'weak',
-      });
-    }
-
-    leftExpectedRef.current = drill.leftBeats.map((b) => barStart + b * beatSec);
-    rightExpectedRef.current = drill.rightBeats.map((b) => barStart + b * beatSec);
-    leftMatchedRef.current = new Set();
-    rightMatchedRef.current = new Set();
-    leftGradesRef.current = new Map();
-    rightGradesRef.current = new Map();
-    leftExtraRef.current = 0;
-    rightExtraRef.current = 0;
-
-    setLeftGrades(new Map());
-    setRightGrades(new Map());
-    setLeftEval(null);
-    setRightEval(null);
-    setLeftSummary(null);
-    setRightSummary(null);
-    setCountInBeat(1);
-    setPlayhead(undefined);
-    setActiveBeat(null);
-    phaseRef.current = 'countin';
-    setPhase('countin');
-
-    stopSchedulerRef.current = startTimelineScheduler(events);
-
-    const loop = () => {
-      const now = audioEngine.getCurrentTime();
-      if (now < barStart) {
-        const cb = Math.min(totalBeats, Math.max(1, Math.floor((now - countInStart) / beatSec) + 1));
-        setCountInBeat(cb);
-        rafRef.current = window.requestAnimationFrame(loop);
-        return;
-      }
-      if (now <= barEnd) {
-        if (phaseRef.current !== 'playing') {
-          phaseRef.current = 'playing';
-          setPhase('playing');
-        }
-        const elapsed = now - barStart;
-        setPlayhead(Math.min(1, Math.max(0, elapsed / barDuration)));
-        setActiveBeat(elapsed / beatSec);
-        rafRef.current = window.requestAnimationFrame(loop);
-        return;
-      }
-
-      stopAll();
-      setPlayhead(undefined);
-      setActiveBeat(null);
-      setLeftSummary(
-        summarizeRhythmRound(leftGradesRef.current, drill.leftBeats.length, leftExtraRef.current),
-      );
-      setRightSummary(
-        summarizeRhythmRound(rightGradesRef.current, drill.rightBeats.length, rightExtraRef.current),
-      );
-      phaseRef.current = 'summary';
-      setPhase('summary');
-    };
-
-    rafRef.current = window.requestAnimationFrame(loop);
-  }, [bpm, drill, stopAll]);
-
-  const handleStop = () => {
-    stopAll();
-    setPhase('idle');
-    setPlayhead(undefined);
-    setActiveBeat(null);
-  };
-
-  const handleHandTap = useCallback((hand: 'left' | 'right') => {
-    audioEngine.unlock();
-    // Distinct warm bass vs bright treble feedback notes
-    audioEngine.playNote(hand === 'left' ? 48 : 72, { durationSec: 0.16, velocity: 0.68 });
-
-    if (phaseRef.current !== 'playing' && phaseRef.current !== 'countin') {
-      triggerHaptic('tap');
-      return;
-    }
-
-    const tapTime = audioEngine.getCurrentTime();
-    const expected = hand === 'left' ? leftExpectedRef.current : rightExpectedRef.current;
-    const matched = hand === 'left' ? leftMatchedRef.current : rightMatchedRef.current;
-    const gradesMap = hand === 'left' ? leftGradesRef.current : rightGradesRef.current;
-
-    const res = evaluateRhythmTap(tapTime, expected, matched, audioOffsetRef.current);
-
-    if (res.matchedIndex !== null) {
-      matched.add(res.matchedIndex);
-      gradesMap.set(res.matchedIndex, res.grade);
-      if (hand === 'left') setLeftGrades(new Map(gradesMap));
-      else setRightGrades(new Map(gradesMap));
-      triggerHaptic(res.grade === 'perfect' ? 'success' : 'tap');
-    } else if (phaseRef.current === 'playing') {
-      if (hand === 'left') leftExtraRef.current += 1;
-      else rightExtraRef.current += 1;
-      triggerHaptic('error');
-    } else {
-      triggerHaptic('tap');
-    }
-
-    if (hand === 'left') setLeftEval(res);
-    else setRightEval(res);
-  }, []);
-
-  // F (left hand) & J (right hand) keyboard shortcuts
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.code === 'KeyF') {
-        e.preventDefault();
-        setLeftPressed(true);
-        handleHandTap('left');
-      } else if (e.code === 'KeyJ') {
-        e.preventDefault();
-        setRightPressed(true);
-        handleHandTap('right');
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'KeyF') setLeftPressed(false);
-      else if (e.code === 'KeyJ') setRightPressed(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [handleHandTap]);
+  const leftGrades = session.grades[0]!;
+  const rightGrades = session.grades[1]!;
+  const leftEval = session.lastEvals[0];
+  const rightEval = session.lastEvals[1];
+  const leftSummary = session.summaries[0];
+  const rightSummary = session.summaries[1];
 
   const rightStaffNotes = useMemo(
-    () => tokensToStaffNotes(drill.rightTokens, rightGrades, activeBeat, phase === 'summary'),
-    [drill.rightTokens, rightGrades, activeBeat, phase],
+    () => tokensToStaffNotes(drill.rightTokens, rightGrades, session.activeTokens[1] ?? null, session.phase === 'summary'),
+    [drill.rightTokens, rightGrades, session.activeTokens, session.phase],
   );
   const leftStaffNotes = useMemo(
-    () => tokensToStaffNotes(drill.leftTokens, leftGrades, activeBeat, phase === 'summary'),
-    [drill.leftTokens, leftGrades, activeBeat, phase],
+    () => tokensToStaffNotes(drill.leftTokens, leftGrades, session.activeTokens[0] ?? null, session.phase === 'summary'),
+    [drill.leftTokens, leftGrades, session.activeTokens, session.phase],
   );
 
-  const isRunning = phase === 'countin' || phase === 'playing';
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      {/* 6 Progressive Templates Selector */}
-      <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+    <div style={S_COL12}>
+      <RhythmMuteBanner muted={prefs.muted} message="当前为静音模式，开启声音可听双手节奏与预备拍" onUnmute={() => onUpdatePrefs({ muted: false })} />
+
+      <div class="paper-card" style={S_COL10}>
         <div class="row-between">
           <div>
             <h2 class="section-title">双手节奏分家</h2>
@@ -1622,219 +1186,88 @@ function TwoHandPanel({ prefs }: { prefs: UserPreferences }) {
 
         <div class="chip-row">
           {TWO_HAND_DRILLS.map((item, idx) => (
-            <button
-              key={item.id}
-              type="button"
-              class={`chip ${drillIdx === idx ? 'active' : ''}`}
-              onClick={() => selectDrill(idx)}
-            >
+            <button key={item.id} type="button" class={`chip ${drillIdx === idx ? 'active' : ''}`} onClick={() => selectDrill(idx)}>
               Lv.{item.level} {item.nameZh.split('（')[0]}
             </button>
           ))}
         </div>
 
-        <div
-          style={{
-            background: 'var(--bg-subtle)',
-            borderRadius: 'var(--radius-sm)',
-            padding: '8px 10px',
-            fontSize: '12px',
-            color: 'var(--ink-secondary)',
-            lineHeight: 1.4,
-          }}
-        >
+        <div style={{ background: 'var(--bg-subtle)', borderRadius: 'var(--radius-sm)', padding: '8px 10px', fontSize: '12px', color: 'var(--ink-secondary)', lineHeight: 1.4 }}>
           <strong style={{ color: 'var(--ink-primary)' }}>{drill.nameZh}：</strong>
           {drill.tipZh}
         </div>
 
-        {/* Dual Rhythm Staves: Right Hand (top) + Left Hand (bottom) */}
-        <div
-          style={{
-            background: '#fffdf9',
-            border: '1px solid var(--border-soft)',
-            borderRadius: 'var(--radius-md)',
-            padding: '8px 6px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '4px',
-          }}
-        >
+        <div style={{ ...S_STAFF_BOX, padding: '8px 6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
           <div class="row-between" style={{ padding: '0 6px' }}>
             <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent)' }}>右手 RH（J 键）</span>
-            {rightEval && (
-              <span style={{ fontSize: '11px', fontWeight: 700, color: gradeBadgeStyle(rightEval.grade).color }}>
-                {formatTapFeedback(rightEval)}
-              </span>
-            )}
+            {rightEval && <span style={{ fontSize: '11px', fontWeight: 700, color: gradeBadgeStyle(rightEval.grade).color }}>{formatTapFeedback(rightEval)}</span>}
           </div>
-          <StaffView
-            mode="rhythm"
-            notes={rightStaffNotes}
-            timeSignature={drill.meter}
-            playheadProgress={playhead}
-            ariaLabel={`右手节奏谱：${drill.nameZh}`}
-          />
-
+          <RhythmStaffWithPlayhead notes={rightStaffNotes} timeSignature={drill.meter} totalBeats={drill.totalBeats} playheadRef={rightPlayheadRef} ariaLabel={`右手节奏谱：${drill.nameZh}`} />
           <div style={{ borderTop: '1px dashed var(--border-soft)', margin: '2px 6px' }} />
-
           <div class="row-between" style={{ padding: '0 6px' }}>
             <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--amber)' }}>左手 LH（F 键）</span>
-            {leftEval && (
-              <span style={{ fontSize: '11px', fontWeight: 700, color: gradeBadgeStyle(leftEval.grade).color }}>
-                {formatTapFeedback(leftEval)}
-              </span>
-            )}
+            {leftEval && <span style={{ fontSize: '11px', fontWeight: 700, color: gradeBadgeStyle(leftEval.grade).color }}>{formatTapFeedback(leftEval)}</span>}
           </div>
-          <StaffView
-            mode="rhythm"
-            notes={leftStaffNotes}
-            timeSignature={drill.meter}
-            playheadProgress={playhead}
-            ariaLabel={`左手节奏谱：${drill.nameZh}`}
-          />
+          <RhythmStaffWithPlayhead notes={leftStaffNotes} timeSignature={drill.meter} totalBeats={drill.totalBeats} playheadRef={leftPlayheadRef} ariaLabel={`左手节奏谱：${drill.nameZh}`} />
         </div>
 
-        {/* BPM + Start */}
-        <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-          <div class="chip-row">
-            {[50, 60, 75, 90].map((v) => (
-              <button
-                key={v}
-                type="button"
-                class={`chip ${bpm === v ? 'active' : ''}`}
-                disabled={isRunning}
-                onClick={() => setBpm(v)}
-              >
-                {v} BPM
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            class="primary-btn"
-            onClick={(e) => {
-              (e.currentTarget as HTMLButtonElement).blur();
-              if (isRunning) handleStop();
-              else startRound();
-            }}
-            style={{
-              background: isRunning ? 'var(--danger)' : 'var(--ink-primary)',
-              padding: '9px 14px',
-            }}
-          >
-            {isRunning
-              ? phase === 'countin'
-                ? `预备拍 ${countInBeat}/${drill.totalBeats}（点此停止）`
+        <RhythmControlBar
+          presets={[50, 60, 75, 90]}
+          bpm={bpm}
+          isRunning={session.isRunning}
+          offsetMs={prefs.audioOffsetMs}
+          ctaLabel={
+            session.isRunning
+              ? session.phase === 'countin'
+                ? `预备拍 ${session.beatDisplay}/${drill.totalBeats}（点此停止）`
                 : '停止'
-              : '开始（含预备拍）'}
-          </button>
-        </div>
+              : '开始（含预备拍）'
+          }
+          onSelectBpm={setBpm}
+          onChangeOffset={(audioOffsetMs) => onUpdatePrefs({ audioOffsetMs })}
+          onToggleRun={() => (session.isRunning ? session.stop() : startRound())}
+        />
       </div>
 
-      {/* Dual Independent Multi-Touch Pads */}
       <div class="grid-2">
-        <button
-          type="button"
-          data-testid="twohand-left-pad"
-          class={`tap-pad ${leftPressed ? 'pressed' : ''}`}
-          style={{
-            minHeight: '132px',
-            borderColor: leftPressed ? 'var(--amber)' : 'var(--ink-primary)',
-            background: leftPressed ? 'var(--amber-soft)' : 'var(--bg-card)',
-          }}
-          onPointerDown={(e) => {
-            e.preventDefault();
-            leftPointersRef.current.add(e.pointerId);
-            setLeftPressed(true);
-            handleHandTap('left');
-          }}
-          onPointerUp={(e) => {
-            leftPointersRef.current.delete(e.pointerId);
-            if (leftPointersRef.current.size === 0) setLeftPressed(false);
-          }}
-          onPointerCancel={(e) => {
-            leftPointersRef.current.delete(e.pointerId);
-            if (leftPointersRef.current.size === 0) setLeftPressed(false);
-          }}
-          onPointerLeave={(e) => {
-            leftPointersRef.current.delete(e.pointerId);
-            if (leftPointersRef.current.size === 0) setLeftPressed(false);
-          }}
-        >
-          <span>左手 LH</span>
-          <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--ink-secondary)' }}>
-            敲击 / F 键
-          </span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="twohand-right-pad"
-          class={`tap-pad ${rightPressed ? 'pressed' : ''}`}
-          style={{
-            minHeight: '132px',
-            borderColor: rightPressed ? 'var(--accent)' : 'var(--ink-primary)',
-            background: rightPressed ? 'var(--accent-soft)' : 'var(--bg-card)',
-          }}
-          onPointerDown={(e) => {
-            e.preventDefault();
-            rightPointersRef.current.add(e.pointerId);
-            setRightPressed(true);
-            handleHandTap('right');
-          }}
-          onPointerUp={(e) => {
-            rightPointersRef.current.delete(e.pointerId);
-            if (rightPointersRef.current.size === 0) setRightPressed(false);
-          }}
-          onPointerCancel={(e) => {
-            rightPointersRef.current.delete(e.pointerId);
-            if (rightPointersRef.current.size === 0) setRightPressed(false);
-          }}
-          onPointerLeave={(e) => {
-            rightPointersRef.current.delete(e.pointerId);
-            if (rightPointersRef.current.size === 0) setRightPressed(false);
-          }}
-        >
-          <span>右手 RH</span>
-          <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--ink-secondary)' }}>
-            敲击 / J 键
-          </span>
-        </button>
+        <TapPadButton
+          testId="twohand-left-pad"
+          pressed={leftPressed}
+          onPressedChange={setLeftPressed}
+          onTap={tapLeft}
+          title="左手 LH"
+          subtitle="敲击 / F 键"
+          style={{ minHeight: '132px', borderColor: leftPressed ? 'var(--amber)' : 'var(--ink-primary)', background: leftPressed ? 'var(--amber-soft)' : 'var(--bg-card)' }}
+        />
+        <TapPadButton
+          testId="twohand-right-pad"
+          pressed={rightPressed}
+          onPressedChange={setRightPressed}
+          onTap={tapRight}
+          title="右手 RH"
+          subtitle="敲击 / J 键"
+          style={{ minHeight: '132px', borderColor: rightPressed ? 'var(--accent)' : 'var(--ink-primary)', background: rightPressed ? 'var(--accent-soft)' : 'var(--bg-card)' }}
+        />
       </div>
 
-      {/* Separate Left & Right Hand Accuracy Summary */}
-      {phase === 'summary' && leftSummary && rightSummary && (
-        <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+      {session.phase === 'summary' && leftSummary && rightSummary && (
+        <div class="paper-card" style={S_COL10}>
           <h3 class="section-title">双手分家成绩单</h3>
           <div class="grid-2">
-            <div class="stat-tile" style={{ textAlign: 'left', padding: '10px 12px' }}>
-              <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--amber)' }}>左手 LH 准确率</div>
-              <div class="stat-val" style={{ marginTop: '4px' }}>
-                {leftSummary.accuracyPercent}%
+            {[
+              { label: '左手 LH 准确率', color: 'var(--amber)', data: leftSummary },
+              { label: '右手 RH 准确率', color: 'var(--accent)', data: rightSummary },
+            ].map(({ label, color, data }) => (
+              <div key={label} class="stat-tile" style={{ textAlign: 'left', padding: '10px 12px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color }}>{label}</div>
+                <div class="stat-val" style={{ marginTop: '4px' }}>{data.accuracyPercent}%</div>
+                <div class="stat-lbl">准 {data.perfectCount}/{data.totalExpected} · 漏 {data.missCount}</div>
               </div>
-              <div class="stat-lbl">
-                准 {leftSummary.perfectCount}/{leftSummary.totalExpected} · 漏 {leftSummary.missCount}
-              </div>
-            </div>
-            <div class="stat-tile" style={{ textAlign: 'left', padding: '10px 12px' }}>
-              <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--accent)' }}>右手 RH 准确率</div>
-              <div class="stat-val" style={{ marginTop: '4px' }}>
-                {rightSummary.accuracyPercent}%
-              </div>
-              <div class="stat-lbl">
-                准 {rightSummary.perfectCount}/{rightSummary.totalExpected} · 漏 {rightSummary.missCount}
-              </div>
-            </div>
+            ))}
           </div>
           <div class="grid-2">
-            <button type="button" class="secondary-btn" onClick={startRound}>
-              再练本关
-            </button>
-            <button
-              type="button"
-              class="primary-btn"
-              onClick={() => selectDrill((drillIdx + 1) % TWO_HAND_DRILLS.length)}
-            >
+            <button type="button" class="secondary-btn" onClick={startRound}>再练本关</button>
+            <button type="button" class="primary-btn" onClick={() => selectDrill((drillIdx + 1) % TWO_HAND_DRILLS.length)}>
               {drillIdx + 1 < TWO_HAND_DRILLS.length ? '下一关' : '回到第 1 关'}
             </button>
           </div>
@@ -1847,25 +1280,20 @@ function TwoHandPanel({ prefs }: { prefs: UserPreferences }) {
 /* ============================================================================
  * Main Export: RhythmPage
  * ========================================================================== */
+const RHYTHM_TABS: ReadonlyArray<{ id: RhythmSubTab; label: string; testId: string }> = [
+  { id: 'metronome', label: '节拍器', testId: 'rhythm-sub-metronome' },
+  { id: 'sight', label: '节奏视奏', testId: 'rhythm-sub-sight' },
+  { id: 'echo', label: '模仿敲击', testId: 'rhythm-sub-echo' },
+  { id: 'twohand', label: '双手分家', testId: 'rhythm-sub-twohand' },
+];
+
 export function RhythmPage(props: RhythmPageProps) {
   const [subTab, setSubTab] = useState<RhythmSubTab>('metronome');
 
-  const tabs: Array<{ id: RhythmSubTab; label: string; testId: string }> = [
-    { id: 'metronome', label: '节拍器', testId: 'rhythm-sub-metronome' },
-    { id: 'sight', label: '节奏视奏', testId: 'rhythm-sub-sight' },
-    { id: 'echo', label: '模仿敲击', testId: 'rhythm-sub-echo' },
-    { id: 'twohand', label: '双手分家', testId: 'rhythm-sub-twohand' },
-  ];
-
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div
-        class="segmented"
-        role="tablist"
-        aria-label="节奏工具切换"
-        style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)' }}
-      >
-        {tabs.map((tab) => (
+    <section style={S_COL12}>
+      <div class="segmented" role="tablist" aria-label="节奏工具切换" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)' }}>
+        {RHYTHM_TABS.map((tab) => (
           <button
             key={tab.id}
             type="button"
@@ -1881,14 +1309,10 @@ export function RhythmPage(props: RhythmPageProps) {
         ))}
       </div>
 
-      {subTab === 'metronome' && <MetronomePanel prefs={props.prefs} />}
-      {subTab === 'sight' && (
-        <SightRhythmPanel prefs={props.prefs} onUpdatePrefs={props.onUpdatePrefs} />
-      )}
-      {subTab === 'echo' && (
-        <EchoRhythmPanel prefs={props.prefs} onUpdatePrefs={props.onUpdatePrefs} />
-      )}
-      {subTab === 'twohand' && <TwoHandPanel prefs={props.prefs} />}
+      {subTab === 'metronome' && <MetronomePanel prefs={props.prefs} onUpdatePrefs={props.onUpdatePrefs} />}
+      {subTab === 'sight' && <SightRhythmPanel prefs={props.prefs} onUpdatePrefs={props.onUpdatePrefs} />}
+      {subTab === 'echo' && <EchoRhythmPanel prefs={props.prefs} onUpdatePrefs={props.onUpdatePrefs} />}
+      {subTab === 'twohand' && <TwoHandPanel prefs={props.prefs} onUpdatePrefs={props.onUpdatePrefs} />}
     </section>
   );
 }

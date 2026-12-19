@@ -85,10 +85,12 @@ button {
   border: 1px solid var(--border-soft);
   background: var(--bg-card);
   border-radius: 999px;
-  padding: 5px 10px;
+  min-height: 34px;
+  padding: 6px 11px;
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-primary);
+  white-space: nowrap;
   transition: background 0.15s, border-color 0.15s;
 }
 
@@ -261,16 +263,19 @@ button {
   border-radius: 10px;
   padding: 3px;
   gap: 3px;
+  flex-shrink: 0;
 }
 
 .segmented button {
   border: none;
   background: transparent;
-  padding: 6px 10px;
+  min-height: 32px;
+  padding: 6px 11px;
   border-radius: 8px;
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-secondary);
+  white-space: nowrap;
 }
 
 .segmented button.active {
@@ -383,10 +388,12 @@ button {
   border: 1px solid var(--border-soft);
   background: var(--bg-card);
   border-radius: 999px;
-  padding: 5px 11px;
+  min-height: 34px;
+  padding: 6px 12px;
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-secondary);
+  white-space: nowrap;
 }
 
 .chip.active {
@@ -442,4 +449,47 @@ button {
   transform: scale(0.98);
   background: var(--accent-soft);
   border-color: var(--accent);
+}
+
+.drill-layout {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.thumb-dock {
+  margin-top: auto;
+}
+
+.tab-strip-fade {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  padding-right: 24px;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+}
+
+.tab-strip-fade::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes earShake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-5px);
+  }
+  75% {
+    transform: translateX(5px);
+  }
+}
+
+.ear-shake {
+  animation: earShake 0.24s ease-in-out;
 }

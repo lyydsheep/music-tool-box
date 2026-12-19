@@ -47,12 +47,17 @@ interface EarSession {
   streak: number;
   bestStreak: number;
   mistakes: MistakeEntry[];
+  reviewQueue: EarQuestion[];
   retryQueue: EarQuestion[];
   isMistakePractice: boolean;
   finished: boolean;
 }
 
-function createEarSession(totalQuestions = SESSION_LENGTH, isMistakePractice = false): EarSession {
+function createEarSession(
+  totalQuestions = SESSION_LENGTH,
+  isMistakePractice = false,
+  reviewQueue: EarQuestion[] = [],
+): EarSession {
   return {
     questionIndex: 0,
     totalQuestions,
@@ -62,6 +67,7 @@ function createEarSession(totalQuestions = SESSION_LENGTH, isMistakePractice = f
     streak: 0,
     bestStreak: 0,
     mistakes: [],
+    reviewQueue,
     retryQueue: [],
     isMistakePractice,
     finished: false,
@@ -135,18 +141,80 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
   // Melody echo state
   const [melodyStep, setMelodyStep] = useState(0);
   const [melodyCompleted, setMelodyCompleted] = useState(false);
-  const [melodyHadError, setMelodyHadError] = useState(false);
+  const [_melodyHadError, setMelodyHadError] = useState(false);
   const [melodyFeedback, setMelodyFeedback] = useState<{
     kind: 'info' | 'correct' | 'wrong';
     text: string;
   } | null>(null);
   const [melodyWrongMidi, setMelodyWrongMidi] = useState<number | null>(null);
   const [melodyFlashCorrectMidi, setMelodyFlashCorrectMidi] = useState<number | null>(null);
-  const [shakeTick, setShakeTick] = useState(0);
+  const [isShaking, setIsShaking] = useState(false);
 
+  // Refs keep rapid multi-touch / double-tap scoring synchronous and prevent stale closures.
+  const melodyStateRef = useRef({
+    step: 0,
+    completed: false,
+    hadError: false,
+  });
+  const questionScoredRef = useRef(false);
   const cancelPlaybackRef = useRef<(() => void) | null>(null);
   const visualTimersRef = useRef<number[]>([]);
   const flashTimerRef = useRef<number | null>(null);
+  const isShakingRef = useRef(false);
+  const shakeTimerRef = useRef<number | null>(null);
+  const shakeRafRef = useRef<number | null>(null);
+
+  const clearFlashTimer = () => {
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+  };
+
+  const clearShake = () => {
+    if (shakeTimerRef.current !== null) {
+      window.clearTimeout(shakeTimerRef.current);
+      shakeTimerRef.current = null;
+    }
+    if (shakeRafRef.current !== null) {
+      window.cancelAnimationFrame(shakeRafRef.current);
+      shakeRafRef.current = null;
+    }
+    isShakingRef.current = false;
+    setIsShaking(false);
+  };
+
+  const triggerDotsShake = () => {
+    const startShake = () => {
+      isShakingRef.current = true;
+      setIsShaking(true);
+      shakeTimerRef.current = window.setTimeout(() => {
+        isShakingRef.current = false;
+        setIsShaking(false);
+        shakeTimerRef.current = null;
+      }, 260);
+    };
+
+    if (shakeTimerRef.current !== null) {
+      window.clearTimeout(shakeTimerRef.current);
+      shakeTimerRef.current = null;
+    }
+    if (shakeRafRef.current !== null) {
+      window.cancelAnimationFrame(shakeRafRef.current);
+      shakeRafRef.current = null;
+    }
+
+    if (isShakingRef.current) {
+      isShakingRef.current = false;
+      setIsShaking(false);
+      shakeRafRef.current = window.requestAnimationFrame(() => {
+        shakeRafRef.current = null;
+        startShake();
+      });
+    } else {
+      startShake();
+    }
+  };
 
   const stopPlayback = () => {
     cancelPlaybackRef.current?.();
@@ -155,24 +223,30 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
       window.clearTimeout(id);
     }
     visualTimersRef.current = [];
-    setPlayingStep(null);
+    setPlayingStep((prev) => (prev === null ? prev : null));
   };
 
   useEffect(() => {
     audioEngine.setMuted(prefs.muted);
+    if (prefs.muted) {
+      stopPlayback();
+    }
   }, [prefs.muted]);
 
   useEffect(() => {
     return () => {
       stopPlayback();
-      if (flashTimerRef.current !== null) {
-        window.clearTimeout(flashTimerRef.current);
-      }
+      clearFlashTimer();
+      clearShake();
     };
   }, []);
 
   const resetQuestionUi = () => {
     stopPlayback();
+    clearFlashTimer();
+    clearShake();
+    questionScoredRef.current = false;
+    melodyStateRef.current = { step: 0, completed: false, hadError: false };
     setHasPlayed(false);
     setDirReveal(null);
     setQualReveal(null);
@@ -231,7 +305,10 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
       const style = styleOverride ?? playbackStyle;
       const midis = q.pitches.map((p) => p.midi);
       const arpMs = style === 'arpeggio' ? 250 : 0;
-      audioEngine.playChord(midis, { arpeggiateMs: arpMs, durationSec: 1.2 });
+      cancelPlaybackRef.current = audioEngine.playChord(midis, {
+        arpeggiateMs: arpMs,
+        durationSec: 1.2,
+      });
       setPlayingStep(0);
       const totalMs = style === 'arpeggio' ? arpMs * midis.length + 550 : 850;
       visualTimersRef.current.push(window.setTimeout(() => setPlayingStep(null), totalMs));
@@ -281,6 +358,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
 
   const handlePlaybackStyleSelect = (nextStyle: PlaybackStyle) => {
     triggerHaptic('tap');
+    stopPlayback();
     setPlaybackStyle(nextStyle);
     if (question.kind === 'quality' && (hasPlayed || qualReveal !== null) && !prefs.muted) {
       playQuestionAudio(question, nextStyle);
@@ -288,7 +366,8 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
   };
 
   const handleDirectionAnswer = (answer: DirectionAnswer) => {
-    if (question.kind !== 'direction' || dirReveal !== null) return;
+    if (question.kind !== 'direction' || dirReveal !== null || questionScoredRef.current) return;
+    questionScoredRef.current = true;
     const evalResult = evaluateDirectionAnswer(question, answer);
     triggerHaptic(evalResult.correct ? 'success' : 'error');
     setDirReveal({ chosen: answer, evalResult });
@@ -296,7 +375,8 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
   };
 
   const handleQualityAnswer = (answer: QualityAnswerId) => {
-    if (question.kind !== 'quality' || qualReveal !== null) return;
+    if (question.kind !== 'quality' || qualReveal !== null || questionScoredRef.current) return;
+    questionScoredRef.current = true;
     const evalResult = evaluateQualityAnswer(question, answer);
     triggerHaptic(evalResult.correct ? 'success' : 'error');
     setQualReveal({ chosen: answer, evalResult });
@@ -304,17 +384,18 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
   };
 
   const handleMelodyKeyPress = (midi: number) => {
+    stopPlayback();
     audioEngine.unlock();
     audioEngine.playNote(midi, { durationSec: 0.65 });
-    if (question.kind !== 'melody' || melodyCompleted) return;
+    const ms = melodyStateRef.current;
+    if (question.kind !== 'melody' || ms.completed) return;
 
-    const stepResult = evaluateMelodyStep(question, melodyStep, midi);
-    if (flashTimerRef.current !== null) {
-      window.clearTimeout(flashTimerRef.current);
-    }
+    const stepResult = evaluateMelodyStep(question, ms.step, midi);
+    clearFlashTimer();
 
     if (stepResult.correct) {
       triggerHaptic('success');
+      ms.step = stepResult.nextIndex;
       setMelodyWrongMidi(null);
       setMelodyFlashCorrectMidi(midi);
       setMelodyStep(stepResult.nextIndex);
@@ -322,27 +403,34 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
 
       flashTimerRef.current = window.setTimeout(() => {
         setMelodyFlashCorrectMidi(null);
+        flashTimerRef.current = null;
       }, 360);
 
-      if (stepResult.completed) {
+      if (stepResult.completed && !questionScoredRef.current) {
+        ms.completed = true;
+        questionScoredRef.current = true;
+        const cleanPass = !ms.hadError;
         setMelodyCompleted(true);
-        setSession((prev) => recordEarResult(prev, question, !melodyHadError));
+        setSession((prev) => recordEarResult(prev, question, cleanPass));
       }
     } else {
       triggerHaptic('error');
+      ms.hadError = true;
       setMelodyHadError(true);
       setMelodyWrongMidi(midi);
       setMelodyFlashCorrectMidi(null);
-      setShakeTick((t) => t + 1);
+      triggerDotsShake();
       setMelodyFeedback({ kind: 'wrong', text: stepResult.hintZh });
 
       flashTimerRef.current = window.setTimeout(() => {
         setMelodyWrongMidi(null);
+        flashTimerRef.current = null;
       }, 420);
     }
   };
 
   const handleAdvanceNext = () => {
+    if (session.finished) return;
     triggerHaptic('tap');
     const nextIdx = session.questionIndex + 1;
     if (nextIdx >= session.totalQuestions) {
@@ -351,12 +439,10 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
       return;
     }
 
-    let nextQ: EarQuestion;
-    if (session.isMistakePractice && session.retryQueue[nextIdx]) {
-      nextQ = session.retryQueue[nextIdx]!;
-    } else {
-      nextQ = makeNextQuestion(mode, difficulty, qualityTrack, question);
-    }
+    const nextQ =
+      session.isMistakePractice && session.reviewQueue[nextIdx]
+        ? session.reviewQueue[nextIdx]!
+        : makeNextQuestion(mode, difficulty, qualityTrack, question);
 
     resetQuestionUi();
     setSession((prev) => ({ ...prev, questionIndex: nextIdx }));
@@ -372,10 +458,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     const queue = [...session.retryQueue];
     const first = queue[0]!;
     resetQuestionUi();
-    setSession({
-      ...createEarSession(queue.length, true),
-      retryQueue: queue,
-    });
+    setSession(createEarSession(queue.length, true, queue));
     setQuestion(first);
     if (!prefs.muted) {
       playQuestionAudio(first);
@@ -558,12 +641,14 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
             <PianoKeyboard
               startMidi={q.keyboardRange.startMidi}
               whiteKeyCount={q.keyboardRange.whiteKeyCount}
+              preferFlat={q.first.accidental === -1 || q.second.accidental === -1}
               displayMode={prefs.displayMode}
               hintLevel={prefs.hintLevel === 'bare' ? 'guided' : 'beginner'}
               highlightMidis={isSame ? [] : [q.first.midi]}
               correctMidis={[q.second.midi]}
               fingerLabels={fingerLabels}
               onPress={(midi) => {
+                stopPlayback();
                 audioEngine.unlock();
                 audioEngine.playNote(midi, { durationSec: 0.65 });
               }}
@@ -755,12 +840,14 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
             <PianoKeyboard
               startMidi={q.keyboardRange.startMidi}
               whiteKeyCount={q.keyboardRange.whiteKeyCount}
+              preferFlat={q.pitches.some((p) => p.accidental === -1)}
               displayMode={prefs.displayMode}
               hintLevel={prefs.hintLevel === 'bare' ? 'guided' : 'beginner'}
               highlightMidis={[q.root.midi]}
               correctMidis={upperMidis}
               fingerLabels={fingerLabels}
               onPress={(midi) => {
+                stopPlayback();
                 audioEngine.unlock();
                 audioEngine.playNote(midi, { durationSec: 0.7 });
               }}
@@ -801,17 +888,10 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     const fingerLabels: Record<number, string> = melodyCompleted
       ? {}
       : { [q.startNote.midi]: '起' };
+    const preferFlat = q.notes.some((n) => n.accidental === -1);
 
     return (
-      <>
-        <style>{`
-          @keyframes earShake {
-            0%, 100% { transform: translateX(0); }
-            25% { transform: translateX(-5px); }
-            50% { transform: translateX(5px); }
-            75% { transform: translateX(-3px); }
-          }
-        `}</style>
+      <div class="drill-layout">
         <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div class="row-between">
             <span class="stage-badge" data-testid="ear-melody-start-badge">
@@ -829,8 +909,8 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
           </div>
 
           <div
-            key={`dots-${shakeTick}`}
             data-testid="ear-melody-dots"
+            class={isShaking ? 'ear-shake' : undefined}
             style={{
               display: 'flex',
               justifyContent: 'center',
@@ -839,7 +919,6 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
               padding: '10px 6px',
               background: 'var(--bg-subtle)',
               borderRadius: 'var(--radius-md)',
-              animation: shakeTick > 0 && melodyWrongMidi !== null ? 'earShake 0.28s ease' : undefined,
             }}
           >
             {q.notes.map((pitch, idx) => {
@@ -902,25 +981,6 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
               <span>{melodyFeedback.text}</span>
             </div>
           )}
-
-          <div>
-            <div style={{ fontSize: '12px', color: 'var(--ink-secondary)', marginBottom: '6px' }}>
-              {melodyCompleted
-                ? '旋律已完整弹出！可以继续点按琴键试弹：'
-                : '在下方 C 大调五指范围（C4–G4）逐个弹出你听到的旋律：'}
-            </div>
-            <PianoKeyboard
-              startMidi={60}
-              whiteKeyCount={8}
-              displayMode={prefs.displayMode}
-              hintLevel={prefs.hintLevel}
-              highlightMidis={highlightMidis}
-              correctMidis={correctMidis}
-              wrongMidis={wrongMidis}
-              fingerLabels={fingerLabels}
-              onPress={handleMelodyKeyPress}
-            />
-          </div>
         </div>
 
         {melodyCompleted && (
@@ -969,12 +1029,32 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
             </div>
           </div>
         )}
-      </>
+
+        <div class="paper-card thumb-dock" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          <div style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
+            {melodyCompleted
+              ? '旋律已完整弹出！可以继续点按琴键试弹：'
+              : '在下方 C 大调五指范围（C4–G4）逐个弹出你听到的旋律：'}
+          </div>
+          <PianoKeyboard
+            startMidi={60}
+            whiteKeyCount={8}
+            preferFlat={preferFlat}
+            displayMode={prefs.displayMode}
+            hintLevel={prefs.hintLevel}
+            highlightMidis={highlightMidis}
+            correctMidis={correctMidis}
+            wrongMidis={wrongMidis}
+            fingerLabels={fingerLabels}
+            onPress={handleMelodyKeyPress}
+          />
+        </div>
+      </div>
     );
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+    <div class="drill-layout">
       {prefs.muted && (
         <div class="banner-warn" data-testid="ear-mute-banner" role="alert">
           <span>当前处于静音通勤模式，听觉训练建议戴耳机并开启声音</span>

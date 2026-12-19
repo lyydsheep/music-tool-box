@@ -16,6 +16,7 @@ import {
   SymbolCategory,
 } from '../../core/catalog/symbols';
 import { KeyRect } from '../../core/engraving/keyboardLayout';
+import { KEY_SIGNATURES } from '../../core/music/keys';
 import { isBlackKeyMidi, pitchFromMidi } from '../../core/music/pitch';
 import { audioEngine } from '../../adapters/audio';
 import { triggerHaptic } from '../../adapters/haptics';
@@ -23,11 +24,11 @@ import { UserPreferences } from '../../adapters/preferences';
 import { CircleOfFifthsView } from '../components/CircleOfFifthsView';
 import { PianoKeyboard } from '../components/PianoKeyboard';
 import { StaffView } from '../components/StaffView';
-import { TheoryCardModal } from '../components/TheoryCardModal';
 
 export interface TheoryToolboxPageProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
+  onOpenTheoryCard?: (cardId: string) => void;
 }
 
 type SubToolId = 'cards' | 'scales' | 'chords' | 'symbols' | 'cof' | 'piano';
@@ -56,15 +57,16 @@ function computeChordKeyboardStartMidi(midis: readonly number[]): number {
 
 export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
   const [subTool, setSubTool] = useState<SubToolId>('cards');
-  const [openCardId, setOpenCardId] = useState<TheoryCardId | null>(null);
+  const [viewedCardIds, setViewedCardIds] = useState<TheoryCardId[]>([]);
 
   const handleOpenCard = (cardId: TheoryCardId) => {
-    setOpenCardId(cardId);
+    setViewedCardIds((prev) => (prev.includes(cardId) ? prev : [...prev, cardId]));
     if (!props.prefs.seenIntroIds.includes(cardId)) {
       props.onUpdatePrefs({
         seenIntroIds: [...props.prefs.seenIntroIds, cardId],
       });
     }
+    props.onOpenTheoryCard?.(cardId);
   };
 
   return (
@@ -72,13 +74,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
       <div
         role="tablist"
         aria-label="乐理与工具箱模块切换"
-        style={{
-          display: 'flex',
-          gap: '6px',
-          overflowX: 'auto',
-          paddingBottom: '2px',
-          scrollbarWidth: 'none',
-        }}
+        class="tab-strip-fade"
       >
         {SUB_TOOLS.map((tool) => {
           const active = subTool === tool.id;
@@ -90,7 +86,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
               aria-selected={active}
               data-testid={`theory-sub-${tool.id}`}
               class={`chip${active ? ' active' : ''}`}
-              style={{ flexShrink: 0 }}
+              style={{ flexShrink: 0, padding: '6px 8px' }}
               onClick={() => {
                 triggerHaptic('tap');
                 setSubTool(tool.id);
@@ -112,7 +108,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
           </div>
           <div class="grid-2">
             {THEORY_CARDS.map((card) => {
-              const seen = props.prefs.seenIntroIds.includes(card.id);
+              const seen = props.prefs.seenIntroIds.includes(card.id) || viewedCardIds.includes(card.id);
               return (
                 <button
                   key={card.id}
@@ -152,8 +148,6 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
       {subTool === 'symbols' && <SymbolsLookupSection />}
       {subTool === 'cof' && <CircleOfFifthsView prefs={props.prefs} />}
       {subTool === 'piano' && <MiniPianoSection prefs={props.prefs} />}
-
-      <TheoryCardModal cardId={openCardId} prefs={props.prefs} onClose={() => setOpenCardId(null)} />
     </div>
   );
 }
@@ -226,6 +220,8 @@ function ScaleFingeringSection(props: { prefs: UserPreferences }) {
   const activeMidi = playingIdx !== null ? pitches[playingIdx]?.midi : undefined;
   const turnMidi = pitches[turnIndex]?.midi;
   const isAtTurnPoint = playingIdx === turnIndex;
+  const scalePreferFlat =
+    pitches.some((p) => p.accidental < 0) || KEY_SIGNATURES[scale.keySignature].fifths < 0;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -306,6 +302,7 @@ function ScaleFingeringSection(props: { prefs: UserPreferences }) {
           <PianoKeyboard
             startMidi={pitches[0]!.midi}
             whiteKeyCount={8}
+            preferFlat={scalePreferFlat}
             displayMode={props.prefs.displayMode}
             hintLevel="beginner"
             fingerLabels={fingerLabels}
@@ -366,6 +363,14 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
   const chordPitches = getChordPitches(chord, inversion);
   const chordMidis = chordPitches.map((p) => p.midi);
   const chordStartMidi = computeChordKeyboardStartMidi(chordMidis);
+  const chordPreferFlat = chordPitches.some((p) => p.accidental < 0) || chord.id === 'F';
+  const activeProgChord =
+    playingProgIdx !== null && progStepIdx !== null
+      ? getChordById(POP_PROGRESSIONS[playingProgIdx]?.chordIds[progStepIdx] ?? '')
+      : undefined;
+  const progPreferFlat = activeProgChord
+    ? getChordPitches(activeProgChord, 0).some((p) => p.accidental < 0) || activeProgChord.id === 'F'
+    : false;
 
   const stopProg = () => {
     for (const id of timersRef.current) {
@@ -512,6 +517,7 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
           <PianoKeyboard
             startMidi={chordStartMidi}
             whiteKeyCount={8}
+            preferFlat={chordPreferFlat}
             displayMode={props.prefs.displayMode}
             hintLevel="beginner"
             highlightMidis={chordMidis}
@@ -597,6 +603,7 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
         <PianoKeyboard
           startMidi={60}
           whiteKeyCount={10}
+          preferFlat={progPreferFlat}
           displayMode={props.prefs.displayMode}
           hintLevel="beginner"
           highlightMidis={progHighlightMidis}

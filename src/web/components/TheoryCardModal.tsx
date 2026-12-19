@@ -107,7 +107,8 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
     setHighlightMidis([midi]);
     setActiveActionId(null);
     if (key.isBlack) {
-      setLiveHint(`你弹的是黑键 ${key.pitch.name}（${key.pitch.solfegeLabel}），比左侧白键高半音。`);
+      const rel = key.pitch.accidental < 0 ? '比右侧白键低半音' : '比左侧白键高半音';
+      setLiveHint(`你弹的是黑键 ${key.pitch.name}（${key.pitch.solfegeLabel}），${rel}。`);
     } else {
       setLiveHint(`${key.pitch.name}（${key.pitch.solfegeLabel}）：${explainWhiteKeyLandmark(key.pitch)}`);
     }
@@ -238,17 +239,26 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
           </div>
         )}
 
-        {card.keyboardStartMidi !== undefined && (
-          <PianoKeyboard
-            startMidi={card.keyboardStartMidi}
-            whiteKeyCount={card.keyboardWhiteCount ?? 8}
-            displayMode={props.prefs.displayMode}
-            hintLevel="beginner"
-            showBlackGroupGuides={card.showBlackGroupGuides}
-            highlightMidis={highlightMidis}
-            onPress={handleKeyPress}
-          />
-        )}
+        {card.keyboardStartMidi !== undefined && (() => {
+          const whiteKeyCount = card.keyboardWhiteCount ?? 8;
+          const keyboardMode = whiteKeyCount > 10 ? 'dual-row' : 'single-octave';
+          const preferFlat =
+            card.id === 'accidentals' ||
+            Boolean(card.staffPreview?.notes.some((n) => n.pitches.some((p) => p.accidental < 0)));
+          return (
+            <PianoKeyboard
+              mode={keyboardMode}
+              startMidi={card.keyboardStartMidi}
+              whiteKeyCount={whiteKeyCount}
+              preferFlat={preferFlat}
+              displayMode={props.prefs.displayMode}
+              hintLevel="beginner"
+              showBlackGroupGuides={card.showBlackGroupGuides}
+              highlightMidis={highlightMidis}
+              onPress={handleKeyPress}
+            />
+          );
+        })()}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
           <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--ink-secondary)' }}>

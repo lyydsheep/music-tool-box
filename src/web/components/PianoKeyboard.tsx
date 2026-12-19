@@ -11,6 +11,7 @@ export interface PianoKeyboardProps {
   startMidi?: number;
   whiteKeyCount?: number;
   mode?: KeyboardLayoutMode;
+  preferFlat?: boolean;
   displayMode: DisplayMode;
   hintLevel: HintLevel;
   showBlackGroupGuides?: boolean;
@@ -22,11 +23,16 @@ export interface PianoKeyboardProps {
   onRelease?: (midi: number) => void;
 }
 
+function bottomRoundedRectPath(x: number, y: number, w: number, h: number, r: number): string {
+  return `M${x} ${y} H${x + w} V${y + h - r} Q${x + w} ${y + h} ${x + w - r} ${y + h} H${x + r} Q${x} ${y + h} ${x} ${y + h - r} Z`;
+}
+
 export function PianoKeyboard(props: PianoKeyboardProps) {
   const geom = buildKeyboardLayout({
     startMidi: props.startMidi ?? 60,
     whiteKeyCount: props.whiteKeyCount ?? 8,
     mode: props.mode ?? 'single-octave',
+    preferFlat: props.preferFlat,
   });
   const svgRef = useRef<SVGSVGElement | null>(null);
   const pointerMapRef = useRef<Map<number, number>>(new Map());
@@ -85,9 +91,8 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
   const whiteKeys = geom.keys.filter((k) => !k.isBlack);
   const blackKeys = geom.keys.filter((k) => k.isBlack);
 
-  // Match viewBox aspect ratio to rendered mobile proportions so circles and text stay undistorted.
   const viewW = 320;
-  const viewH = geom.rows === 2 ? 236 : 148;
+  const viewH = geom.rows === 2 ? 236 : 152;
   const sx = viewW / geom.width;
   const sy = viewH / geom.height;
 
@@ -97,7 +102,7 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
     if (props.correctMidis?.includes(key.midi)) return key.isBlack ? '#15803D' : '#86EFAC';
     if (props.highlightMidis?.includes(key.midi)) return key.isBlack ? '#1D4ED8' : '#BFDBFE';
     if (isPressed) return key.isBlack ? '#374151' : '#E2E8F0';
-    return key.isBlack ? '#1F242D' : '#FFFFFF';
+    return key.isBlack ? 'url(#pk-black)' : 'url(#pk-white)';
   };
 
   return (
@@ -157,25 +162,40 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
         role="group"
         aria-label="虚拟钢琴键盘"
       >
+        <defs>
+          <linearGradient id="pk-white" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#FFFFFF" />
+            <stop offset="88%" stop-color="#F8F7F4" />
+            <stop offset="100%" stop-color="#ECE9E2" />
+          </linearGradient>
+          <linearGradient id="pk-black" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#333B48" />
+            <stop offset="78%" stop-color="#1E232C" />
+            <stop offset="100%" stop-color="#11151B" />
+          </linearGradient>
+        </defs>
+
         {whiteKeys.map((key) => {
           const x = key.x * sx;
           const y = key.y * sy;
           const w = key.width * sx;
           const h = key.height * sy;
           const cx = x + w / 2;
+          const isPressed = pressedMidis.includes(key.midi);
           const lbl = formatPitchLabel(key.pitch, props.displayMode);
           const finger = props.fingerLabels?.[key.midi];
           const showText = props.hintLevel === 'beginner';
-          const showMiddleDot = key.isMiddleC && props.hintLevel !== 'bare';
+          const showMiddleDot = key.isMiddleC && props.hintLevel !== 'bare' && !finger;
           const compact = geom.rows === 2 || whiteKeys.length > 8;
           return (
-            <g key={`w-${key.row}-${key.midi}`} data-midi={key.midi} data-key-label={key.pitch.name}>
-              <rect
-                x={x + 1}
-                y={y + 0.5}
-                width={w - 2}
-                height={h - 1.5}
-                rx="5"
+            <g
+              key={`w-${key.row}-${key.midi}`}
+              data-midi={key.midi}
+              data-key-label={key.pitch.name}
+              transform={isPressed ? 'translate(0, 1.5)' : undefined}
+            >
+              <path
+                d={bottomRoundedRectPath(x + 1, y + 0.5, w - 2, h - 2.5, 5)}
                 fill={keyFill(key)}
                 stroke="#CBD5E1"
                 stroke-width="1.2"
@@ -190,10 +210,10 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
               )}
               {finger && (
                 <g>
-                  <circle cx={cx} cy={y + h * 0.68} r={compact ? '8.5' : '10'} fill="#2563EB" />
+                  <circle cx={cx} cy={y + h * 0.67} r={compact ? '8.5' : '10'} fill="#2563EB" />
                   <text
                     x={cx}
-                    y={y + h * 0.68 + 3.8}
+                    y={y + h * 0.67 + 3.8}
                     font-size={compact ? '9.5' : '10.5'}
                     font-weight="700"
                     fill="#FFFFFF"
@@ -239,16 +259,18 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
           const w = key.width * sx;
           const h = key.height * sy;
           const cx = x + w / 2;
+          const isPressed = pressedMidis.includes(key.midi);
           const finger = props.fingerLabels?.[key.midi];
           const compact = geom.rows === 2 || whiteKeys.length > 8;
           return (
-            <g key={`b-${key.row}-${key.midi}`} data-midi={key.midi} data-key-label={key.pitch.name}>
-              <rect
-                x={x}
-                y={y + 0.5}
-                width={w}
-                height={h}
-                rx="3.5"
+            <g
+              key={`b-${key.row}-${key.midi}`}
+              data-midi={key.midi}
+              data-key-label={key.pitch.name}
+              transform={isPressed ? 'translate(0, 1.5)' : undefined}
+            >
+              <path
+                d={bottomRoundedRectPath(x, y + 0.5, w, h, 4)}
                 fill={keyFill(key)}
                 stroke="#0F172A"
                 stroke-width="1"

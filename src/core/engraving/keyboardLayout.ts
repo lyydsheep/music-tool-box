@@ -28,6 +28,7 @@ function buildRowKeys(
   yOffset: number,
   rowHeight: number,
   totalWidth: number,
+  preferFlat: boolean,
 ): KeyRect[] {
   const whiteW = totalWidth / whiteKeyCount;
   const blackW = whiteW * 0.62;
@@ -56,7 +57,7 @@ function buildRowKeys(
       if (whiteIdx < whiteKeyCount - 1 && isBlackKeyMidi(nextMidi)) {
         keys.push({
           midi: nextMidi,
-          pitch: pitchFromMidi(nextMidi, false),
+          pitch: pitchFromMidi(nextMidi, preferFlat),
           isBlack: true,
           x: x + whiteW - blackW / 2,
           y: yOffset,
@@ -77,15 +78,17 @@ export function buildKeyboardLayout(options: {
   startMidi?: number;
   whiteKeyCount?: number;
   mode?: KeyboardLayoutMode;
+  preferFlat?: boolean;
 }): KeyboardGeometry {
   const mode = options.mode ?? 'single-octave';
+  const preferFlat = options.preferFlat ?? false;
   const totalWidth = 100;
 
   if (mode === 'dual-row') {
     const gap = 8;
     const rowH = 46;
-    const topKeys = buildRowKeys(60, 8, 0, 0, rowH, totalWidth);
-    const botKeys = buildRowKeys(48, 8, 1, rowH + gap, rowH, totalWidth);
+    const topKeys = buildRowKeys(60, 8, 0, 0, rowH, totalWidth, preferFlat);
+    const botKeys = buildRowKeys(48, 8, 1, rowH + gap, rowH, totalWidth, preferFlat);
     return {
       keys: [...topKeys, ...botKeys],
       rows: 2,
@@ -98,7 +101,7 @@ export function buildKeyboardLayout(options: {
   const whiteKeyCount = options.whiteKeyCount ?? 8;
   const rowH = 100;
   return {
-    keys: buildRowKeys(startMidi, whiteKeyCount, 0, 0, rowH, totalWidth),
+    keys: buildRowKeys(startMidi, whiteKeyCount, 0, 0, rowH, totalWidth, preferFlat),
     rows: 1,
     width: totalWidth,
     height: rowH,

@@ -84,6 +84,20 @@ export function SightReadingPage(props: SightReadingPageProps) {
     };
   }, []);
 
+  const finishSprintNow = () => {
+    const cur = sessionRef.current;
+    if (!cur || cur.mode !== '60s-sprint' || cur.phase === 'round-summary') return;
+    sprintEndsAtRef.current = null;
+    setSprintRemainingSec(0);
+    clearFlashTimer();
+    setFlashCorrect(null);
+    const finished = reduceSession(cur, { type: 'FINISH_SPRINT' });
+    sessionRef.current = finished;
+    setSession((prev) =>
+      prev && prev.phase !== 'round-summary' ? reduceSession(prev, { type: 'FINISH_SPRINT' }) : prev,
+    );
+  };
+
   useEffect(() => {
     if (!session || session.mode !== '60s-sprint') return;
     if (session.phase !== 'active' && session.phase !== 'wrong-retry') return;
@@ -91,16 +105,21 @@ export function SightReadingPage(props: SightReadingPageProps) {
     if (sprintEndsAtRef.current === null) {
       sprintEndsAtRef.current = Date.now() + SPRINT_DURATION_SEC * 1000;
     }
+    if (Date.now() >= sprintEndsAtRef.current) {
+      finishSprintNow();
+      return;
+    }
 
     const timer = window.setInterval(() => {
       const end = sprintEndsAtRef.current;
-      if (end === null) return;
+      if (end === null) {
+        window.clearInterval(timer);
+        return;
+      }
       const leftMs = end - Date.now();
       if (leftMs <= 0) {
-        sprintEndsAtRef.current = null;
-        setSprintRemainingSec(0);
-        setSession((prev) => (prev ? reduceSession(prev, { type: 'FINISH_SPRINT' }) : prev));
         window.clearInterval(timer);
+        finishSprintNow();
       } else {
         setSprintRemainingSec(Math.ceil(leftMs / 1000));
       }
@@ -181,8 +200,10 @@ export function SightReadingPage(props: SightReadingPageProps) {
 
   const buildNextQuestion = (cur: SessionState<SightQuestion>, stageId: SightStageId): SightQuestion => {
     if (cur.isMistakePractice) {
-      const queued = cur.retryQueue[cur.questionIndex + 1];
+      const nextIndex = cur.questionIndex + 1;
+      const queued = cur.reviewQuestions[nextIndex];
       if (queued) return queued;
+      return cur.currentQuestion;
     }
     return generateSightQuestion(stageId, cur.currentQuestion.mistakeKey);
   };
@@ -211,6 +232,13 @@ export function SightReadingPage(props: SightReadingPageProps) {
     const cur = sessionRef.current;
     if (!cur || !activeStageId) return;
     if (cur.phase !== 'active' && cur.phase !== 'wrong-retry') return;
+    if (
+      cur.mode === '60s-sprint' &&
+      (sprintEndsAtRef.current === null || Date.now() >= sprintEndsAtRef.current)
+    ) {
+      finishSprintNow();
+      return;
+    }
 
     audioEngine.unlock();
     const q = cur.currentQuestion;
@@ -222,6 +250,12 @@ export function SightReadingPage(props: SightReadingPageProps) {
       progressIndex: phraseCursorRef.current,
       collectedMidis: collectedMidisRef.current,
     });
+
+    if (evalRes.status === 'reference') {
+      audioEngine.playNote(q.anchorPitch?.midi ?? midi, { durationSec: 0.65, velocity: 0.72 });
+      triggerHaptic('tap');
+      return;
+    }
 
     if (evalRes.status === 'wrong') {
       audioEngine.playNote(midi, { durationSec: 0.35, velocity: 0.34 });
@@ -290,8 +324,10 @@ export function SightReadingPage(props: SightReadingPageProps) {
       audioEngine.playNote(midi, { durationSec: 0.75, velocity: 0.76 });
       completeCurrentQuestion(cur, activeStageId, '✓ 短乐句连弹完成！', [midi]);
     } else {
-      audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.76 });
       const target = q.pitches[0]!;
+      const soundMidi =
+        q.kind === 'single-note' && q.staffMode === 'grand' && !isDualRow ? target.midi : midi;
+      audioEngine.playNote(soundMidi, { durationSec: 0.7, velocity: 0.76 });
       completeCurrentQuestion(
         cur,
         activeStageId,
@@ -305,6 +341,13 @@ export function SightReadingPage(props: SightReadingPageProps) {
     const cur = sessionRef.current;
     if (!cur || !activeStageId) return;
     if (cur.phase !== 'active' && cur.phase !== 'wrong-retry') return;
+    if (
+      cur.mode === '60s-sprint' &&
+      (sprintEndsAtRef.current === null || Date.now() >= sprintEndsAtRef.current)
+    ) {
+      finishSprintNow();
+      return;
+    }
 
     audioEngine.unlock();
     const q = cur.currentQuestion;
@@ -366,8 +409,8 @@ export function SightReadingPage(props: SightReadingPageProps) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         <div class="paper-card">
-          <div class="row-between" style={{ alignItems: 'flex-start' }}>
-            <div>
+          <div class="row-between" style={{ alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <div style={{ minWidth: 0 }}>
               <h2 class="section-title">识谱实战</h2>
               <p class="section-sub" style={{ marginTop: '2px' }}>
                 按关卡循序渐进，选好局制直接开练
@@ -624,7 +667,12 @@ export function SightReadingPage(props: SightReadingPageProps) {
   const keyboardStartMidi =
     stage.id === 'L7' ? (q.clef === 'bass' ? 48 : 60) : stage.keyboardStartMidi;
 
-  const staffNotes = buildStaffNotes(q, session.phase, phraseCursor, collectedMidis, props.prefs, Boolean(flashCorrect));
+  const staffNotes = buildStaffNotes(q, session.phase, phraseCursor, collectedMidis, props.prefs);
+  const preferFlatKeyboard =
+    stage.id === 'L7' &&
+    (q.keySignature === 'F' ||
+      q.keySignature === 'Bb' ||
+      q.pitches.some((p) => p.accidental === -1));
 
   // Compute keyboard highlights cleanly (also adapts immediately if user toggles L6 dual-row during wrong-retry).
   let highlightMidis: number[] | undefined;
@@ -657,7 +705,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
       : `第 ${Math.min(session.questionIndex + 1, session.totalQuestions)}/${session.totalQuestions} 题`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+    <div class="drill-layout" style={{ gap: '10px' }}>
       {/* Drill Top Header */}
       <div class="row-between">
         <button type="button" class="pill-btn" onClick={handleBackToLauncher}>
@@ -684,21 +732,38 @@ export function SightReadingPage(props: SightReadingPageProps) {
                 type="button"
                 class={`pill-btn ${props.prefs.dualRowGrandStaff ? 'active' : ''}`}
                 data-testid="sight-dual-toggle"
+                aria-label="切换单排音级与双排八度键盘"
                 onClick={() =>
                   props.onUpdatePrefs({ dualRowGrandStaff: !props.prefs.dualRowGrandStaff })
                 }
               >
-                单排音级 / 双排精确八度：{props.prefs.dualRowGrandStaff ? '双排' : '单排'}
+                {props.prefs.dualRowGrandStaff ? '双排八度' : '单排音级'}
               </button>
             )}
             {stage.id === 'INT' && (
-              <button
-                type="button"
-                class={`pill-btn ${showIntAnchor ? 'active' : ''}`}
-                onClick={() => setShowIntAnchor((v) => !v)}
-              >
-                {showIntAnchor ? '已标起始键' : '隐藏起始键'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  class={`pill-btn ${showIntAnchor ? 'active' : ''}`}
+                  onClick={() => setShowIntAnchor((v) => !v)}
+                >
+                  {showIntAnchor ? '已标起始键' : '隐藏起始键'}
+                </button>
+                {q.anchorPitch && (
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    data-testid="sight-int-play-anchor"
+                    onClick={() => {
+                      audioEngine.unlock();
+                      audioEngine.playNote(q.anchorPitch!.midi, { durationSec: 0.7, velocity: 0.74 });
+                      triggerHaptic('tap');
+                    }}
+                  >
+                    听起始音
+                  </button>
+                )}
+              </>
             )}
           </div>
           {session.streak >= 2 && (
@@ -748,10 +813,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
                   ? {
                       fromIndex: 0,
                       toIndex: 1,
-                      label:
-                        session.phase === 'wrong-retry' || flashCorrect
-                          ? q.interval?.nameZh
-                          : '?',
+                      label: session.phase === 'wrong-retry' ? q.interval?.nameZh : '?',
                     }
                   : undefined
               }
@@ -812,11 +874,12 @@ export function SightReadingPage(props: SightReadingPageProps) {
       )}
 
       {/* Interactive Piano Keyboard */}
-      <div class="paper-card" style={{ padding: '10px 8px' }}>
+      <div class="paper-card thumb-dock" style={{ padding: '10px 8px' }}>
         <PianoKeyboard
           mode={isDualRow ? 'dual-row' : 'single-octave'}
           startMidi={keyboardStartMidi}
           whiteKeyCount={stage.keyboardWhiteKeyCount}
+          preferFlat={preferFlatKeyboard}
           displayMode={props.prefs.displayMode}
           hintLevel={props.prefs.hintLevel}
           showBlackGroupGuides={stage.showBlackGroupGuides}
@@ -934,7 +997,6 @@ function buildStaffNotes(
   phraseCursor: number,
   collectedMidis: readonly number[],
   prefs: UserPreferences,
-  isFlashCorrect: boolean,
 ): StaffNoteInput[] {
   const isWrong = phase === 'wrong-retry';
 
@@ -953,7 +1015,7 @@ function buildStaffNotes(
         pitches: [target],
         clef: 'treble',
         duration: 'quarter',
-        highlight: isWrong ? 'wrong' : isFlashCorrect ? 'correct' : 'active',
+        highlight: isWrong ? 'wrong' : 'active',
       },
     ];
   }
@@ -996,7 +1058,7 @@ function buildStaffNotes(
       clef: question.clef,
       duration: 'quarter',
       forceAccidental: question.forceAccidental,
-      highlight: isWrong ? 'wrong' : isFlashCorrect ? 'correct' : 'active',
+      highlight: isWrong ? 'wrong' : 'active',
     },
   ];
 }
