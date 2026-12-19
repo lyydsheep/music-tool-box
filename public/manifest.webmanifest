@@ -1,0 +1,9 @@
+{
+  "name": "乐谱练习卡 · 零基础钢琴工具箱",
+  "short_name": "乐谱练习卡",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F5F0",
+  "theme_color": "#F7F5F0",
+  "lang": "zh-CN"
+}

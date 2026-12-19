@@ -1,0 +1,525 @@
+import { Accidental, Clef, Letter, Pitch, makePitch, staffOffsetFromMiddleLine } from '../music/pitch';
+import { KEY_SIGNATURES, KeySignatureId, accidentalInKey } from '../music/keys';
+import { GlyphId } from './glyphs';
+
+export type StaffMode = 'treble' | 'bass' | 'grand' | 'rhythm';
+export type NoteDuration =
+  | 'whole'
+  | 'half'
+  | 'quarter'
+  | 'eighth'
+  | 'dotted-half'
+  | 'dotted-quarter';
+export type NoteHighlight = 'default' | 'active' | 'correct' | 'wrong' | 'muted';
+
+export interface StaffNoteInput {
+  pitches: Pitch[];
+  clef?: Clef;
+  duration?: NoteDuration;
+  isRest?: boolean;
+  forceAccidental?: 'sharp' | 'flat' | 'natural' | 'none';
+  highlight?: NoteHighlight;
+  beamGroup?: number;
+  label?: string;
+}
+
+export interface StaffLayoutInput {
+  mode: StaffMode;
+  notes: StaffNoteInput[];
+  keySignature?: KeySignatureId;
+  timeSignature?: [number, number];
+  showAnchorGuides?: boolean;
+  arcBetween?: { fromIndex: number; toIndex: number; label?: string };
+  width?: number;
+  playheadProgress?: number;
+}
+
+export type DrawOp =
+  | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; stroke: string; strokeWidth: number; dash?: string }
+  | { kind: 'rect'; x: number; y: number; width: number; height: number; fill: string; rx?: number }
+  | { kind: 'circle'; cx: number; cy: number; r: number; fill: string }
+  | { kind: 'ellipse'; cx: number; cy: number; rx: number; ry: number; rotate?: number; fill: string; stroke?: string; strokeWidth?: number }
+  | { kind: 'glyph'; glyph: GlyphId; x: number; y: number; scale: number; fill: string }
+  | { kind: 'arc'; x1: number; y1: number; cx: number; cy: number; x2: number; y2: number; stroke: string; strokeWidth: number }
+  | { kind: 'text'; x: number; y: number; text: string; fill: string; fontSize: number; fontWeight?: number; anchor?: 'start' | 'middle' | 'end' };
+
+export interface StaffScene {
+  width: number;
+  height: number;
+  ops: DrawOp[];
+  noteXs: number[];
+}
+
+const SPACE = 12;
+const HALF_SPACE = SPACE / 2;
+const INK = '#1F242D';
+const STAFF_LINE = '#8E97A4';
+const ANCHOR_GUIDE = '#D97706';
+
+const HIGHLIGHT_COLOR: Record<NoteHighlight, string> = {
+  default: INK,
+  active: '#2563EB',
+  correct: '#15803D',
+  wrong: '#DC2626',
+  muted: '#94A3B8',
+};
+
+const TREBLE_SHARP_OFFSETS: Record<Letter, number> = { F: 4, C: 1, G: 5, D: 2, A: -1, E: 3, B: 0 };
+const TREBLE_FLAT_OFFSETS: Record<Letter, number> = { B: 0, E: 3, A: -1, D: 2, G: -2, C: 1, F: -3 };
+const BASS_SHARP_OFFSETS: Record<Letter, number> = { F: 2, C: -1, G: 3, D: 0, A: -3, E: 1, B: -2 };
+const BASS_FLAT_OFFSETS: Record<Letter, number> = { B: -2, E: 1, A: -3, D: 0, G: -4, C: -1, F: -5 };
+
+function drawFiveLines(ops: DrawOp[], x1: number, x2: number, midY: number): void {
+  for (let i = -2; i <= 2; i++) {
+    const y = midY + i * SPACE;
+    ops.push({ kind: 'line', x1, y1: y, x2, y2: y, stroke: STAFF_LINE, strokeWidth: 1.1 });
+  }
+}
+
+function drawClef(ops: DrawOp[], clef: Clef, x: number, midY: number): void {
+  const scale = SPACE / 10;
+  if (clef === 'treble') {
+    ops.push({ kind: 'glyph', glyph: 'trebleClef', x, y: midY, scale: scale * 1.1, fill: INK });
+  } else {
+    ops.push({ kind: 'glyph', glyph: 'bassClef', x, y: midY - SPACE * 0.2, scale: scale * 0.95, fill: INK });
+    ops.push({ kind: 'circle', cx: x + SPACE * 1.45, cy: midY - SPACE * 1.5, r: 2.1, fill: INK });
+    ops.push({ kind: 'circle', cx: x + SPACE * 1.45, cy: midY - SPACE * 0.5, r: 2.1, fill: INK });
+  }
+}
+
+function drawKeySignature(
+  ops: DrawOp[],
+  clef: Clef,
+  keyId: KeySignatureId,
+  startX: number,
+  midY: number,
+): number {
+  const info = KEY_SIGNATURES[keyId];
+  if (info.accidentals.length === 0) return startX;
+  const scale = (SPACE / 10) * 0.85;
+  let x = startX;
+  for (const item of info.accidentals) {
+    const table =
+      clef === 'treble'
+        ? item.accidental === 1
+          ? TREBLE_SHARP_OFFSETS
+          : TREBLE_FLAT_OFFSETS
+        : item.accidental === 1
+          ? BASS_SHARP_OFFSETS
+          : BASS_FLAT_OFFSETS;
+    const offset = table[item.letter];
+    const y = midY - offset * HALF_SPACE;
+    ops.push({
+      kind: 'glyph',
+      glyph: item.accidental === 1 ? 'sharp' : 'flat',
+      x,
+      y,
+      scale,
+      fill: INK,
+    });
+    x += 11;
+  }
+  return x + 6;
+}
+
+function drawTimeSignature(ops: DrawOp[], timeSig: [number, number], x: number, midY: number): number {
+  ops.push({
+    kind: 'text',
+    x,
+    y: midY - SPACE * 0.35,
+    text: String(timeSig[0]),
+    fill: INK,
+    fontSize: 18,
+    fontWeight: 700,
+    anchor: 'middle',
+  });
+  ops.push({
+    kind: 'text',
+    x,
+    y: midY + SPACE * 1.55,
+    text: String(timeSig[1]),
+    fill: INK,
+    fontSize: 18,
+    fontWeight: 700,
+    anchor: 'middle',
+  });
+  return x + 20;
+}
+
+function drawAnchorGuides(ops: DrawOp[], mode: StaffMode, x1: number, x2: number, trebleMidY: number, bassMidY: number): void {
+  if (mode === 'treble' || mode === 'grand') {
+    const g4Y = trebleMidY - staffOffsetFromMiddleLine(makePitch('G', 4), 'treble') * HALF_SPACE;
+    ops.push({ kind: 'line', x1, y1: g4Y, x2, y2: g4Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.2, dash: '4 4' });
+    ops.push({ kind: 'text', x: x2 - 4, y: g4Y - 3, text: 'G4', fill: ANCHOR_GUIDE, fontSize: 10, fontWeight: 600, anchor: 'end' });
+    const c4Y = trebleMidY - staffOffsetFromMiddleLine(makePitch('C', 4), 'treble') * HALF_SPACE;
+    ops.push({ kind: 'line', x1, y1: c4Y, x2, y2: c4Y, stroke: ANCHOR_GUIDE, strokeWidth: 1, dash: '3 5' });
+    ops.push({ kind: 'text', x: x2 - 4, y: c4Y - 3, text: 'C4', fill: ANCHOR_GUIDE, fontSize: 10, fontWeight: 600, anchor: 'end' });
+  }
+  if (mode === 'bass' || mode === 'grand') {
+    const f3Y = bassMidY - staffOffsetFromMiddleLine(makePitch('F', 3), 'bass') * HALF_SPACE;
+    ops.push({ kind: 'line', x1, y1: f3Y, x2, y2: f3Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.2, dash: '4 4' });
+    ops.push({ kind: 'text', x: x2 - 4, y: f3Y - 3, text: 'F3', fill: ANCHOR_GUIDE, fontSize: 10, fontWeight: 600, anchor: 'end' });
+  }
+}
+
+function resolveDisplayedAccidental(
+  pitch: Pitch,
+  keySig: KeySignatureId | undefined,
+  force?: StaffNoteInput['forceAccidental'],
+): 'sharp' | 'flat' | 'natural' | null {
+  if (force === 'none') return null;
+  if (force) return force;
+  const keyAcc: Accidental = keySig ? accidentalInKey(pitch.letter, keySig) : 0;
+  if (pitch.accidental === keyAcc) return null;
+  if (pitch.accidental === 1) return 'sharp';
+  if (pitch.accidental === -1) return 'flat';
+  return 'natural';
+}
+
+export function layoutStaff(input: StaffLayoutInput): StaffScene {
+  const width = input.width ?? 340;
+  const isGrand = input.mode === 'grand';
+  const isRhythm = input.mode === 'rhythm';
+  const height = isGrand ? 210 : isRhythm ? 92 : 136;
+  const ops: DrawOp[] = [];
+
+  const leftPad = isGrand ? 22 : 14;
+  const rightPad = width - 14;
+  const trebleMidY = isGrand ? 64 : isRhythm ? 50 : 68;
+  const bassMidY = isGrand ? 148 : 68;
+
+  if (isRhythm) {
+    ops.push({ kind: 'line', x1: leftPad, y1: trebleMidY, x2: rightPad, y2: trebleMidY, stroke: STAFF_LINE, strokeWidth: 1.4 });
+    ops.push({ kind: 'line', x1: leftPad, y1: trebleMidY - 12, x2: leftPad, y2: trebleMidY + 12, stroke: INK, strokeWidth: 1.6 });
+    ops.push({ kind: 'line', x1: rightPad, y1: trebleMidY - 12, x2: rightPad, y2: trebleMidY + 12, stroke: INK, strokeWidth: 2 });
+  } else if (isGrand) {
+    drawFiveLines(ops, leftPad, rightPad, trebleMidY);
+    drawFiveLines(ops, leftPad, rightPad, bassMidY);
+    ops.push({
+      kind: 'line',
+      x1: leftPad,
+      y1: trebleMidY - 2 * SPACE,
+      x2: leftPad,
+      y2: bassMidY + 2 * SPACE,
+      stroke: INK,
+      strokeWidth: 1.6,
+    });
+    ops.push({
+      kind: 'line',
+      x1: rightPad,
+      y1: trebleMidY - 2 * SPACE,
+      x2: rightPad,
+      y2: bassMidY + 2 * SPACE,
+      stroke: INK,
+      strokeWidth: 1.6,
+    });
+    ops.push({
+      kind: 'glyph',
+      glyph: 'brace',
+      x: leftPad - 8,
+      y: (trebleMidY + bassMidY) / 2,
+      scale: 1.32,
+      fill: INK,
+    });
+    drawClef(ops, 'treble', leftPad + 18, trebleMidY);
+    drawClef(ops, 'bass', leftPad + 18, bassMidY);
+  } else {
+    drawFiveLines(ops, leftPad, rightPad, trebleMidY);
+    ops.push({
+      kind: 'line',
+      x1: leftPad,
+      y1: trebleMidY - 2 * SPACE,
+      x2: leftPad,
+      y2: trebleMidY + 2 * SPACE,
+      stroke: INK,
+      strokeWidth: 1.4,
+    });
+    ops.push({
+      kind: 'line',
+      x1: rightPad,
+      y1: trebleMidY - 2 * SPACE,
+      x2: rightPad,
+      y2: trebleMidY + 2 * SPACE,
+      stroke: INK,
+      strokeWidth: 1.4,
+    });
+    drawClef(ops, input.mode === 'bass' ? 'bass' : 'treble', leftPad + 18, trebleMidY);
+  }
+
+  let contentStartX = isRhythm ? leftPad + 16 : leftPad + 44;
+  if (!isRhythm && input.keySignature && input.keySignature !== 'C') {
+    if (isGrand) {
+      const endT = drawKeySignature(ops, 'treble', input.keySignature, contentStartX, trebleMidY);
+      const endB = drawKeySignature(ops, 'bass', input.keySignature, contentStartX, bassMidY);
+      contentStartX = Math.max(endT, endB);
+    } else {
+      contentStartX = drawKeySignature(
+        ops,
+        input.mode === 'bass' ? 'bass' : 'treble',
+        input.keySignature,
+        contentStartX,
+        trebleMidY,
+      );
+    }
+  }
+
+  if (input.timeSignature) {
+    if (isRhythm) {
+      ops.push({
+        kind: 'text',
+        x: contentStartX + 4,
+        y: trebleMidY - 6,
+        text: String(input.timeSignature[0]),
+        fill: INK,
+        fontSize: 15,
+        fontWeight: 700,
+        anchor: 'middle',
+      });
+      ops.push({
+        kind: 'text',
+        x: contentStartX + 4,
+        y: trebleMidY + 14,
+        text: String(input.timeSignature[1]),
+        fill: INK,
+        fontSize: 15,
+        fontWeight: 700,
+        anchor: 'middle',
+      });
+      contentStartX += 24;
+    } else if (isGrand) {
+      const endX = drawTimeSignature(ops, input.timeSignature, contentStartX + 6, trebleMidY);
+      drawTimeSignature(ops, input.timeSignature, contentStartX + 6, bassMidY);
+      contentStartX = endX;
+    } else {
+      contentStartX = drawTimeSignature(ops, input.timeSignature, contentStartX + 6, trebleMidY);
+    }
+  }
+
+  if (input.showAnchorGuides && !isRhythm) {
+    drawAnchorGuides(ops, input.mode, contentStartX - 6, rightPad, trebleMidY, bassMidY);
+  }
+
+  const count = input.notes.length;
+  const usableWidth = Math.max(40, rightPad - 18 - contentStartX);
+  const noteXs: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const x = count === 1 ? contentStartX + usableWidth * 0.45 : contentStartX + 16 + ((usableWidth - 32) * i) / (count - 1);
+    noteXs.push(x);
+  }
+
+  const beamEntries: Map<number, Array<{ x: number; stemTipY: number; stemUp: boolean; color: string }>> = new Map();
+  const noteAnchors: Array<{ x: number; y: number }> = [];
+
+  for (let i = 0; i < count; i++) {
+    const item = input.notes[i]!;
+    const x = noteXs[i]!;
+    const duration = item.duration ?? 'quarter';
+    const color = HIGHLIGHT_COLOR[item.highlight ?? 'default'];
+    const clef: Clef = item.clef ?? (input.mode === 'bass' ? 'bass' : 'treble');
+    const midY = isGrand ? (clef === 'treble' ? trebleMidY : bassMidY) : trebleMidY;
+
+    if (item.highlight === 'active') {
+      ops.push({
+        kind: 'rect',
+        x: x - 16,
+        y: midY - (isRhythm ? 26 : 36),
+        width: 32,
+        height: isRhythm ? 52 : 72,
+        fill: 'rgba(37, 99, 235, 0.09)',
+        rx: 8,
+      });
+    }
+
+    if (item.isRest) {
+      if (duration === 'whole') {
+        ops.push({ kind: 'rect', x: x - 6, y: midY - (isRhythm ? 0 : SPACE), width: 12, height: 5, fill: color });
+      } else if (duration === 'half' || duration === 'dotted-half') {
+        ops.push({ kind: 'rect', x: x - 6, y: midY - 5, width: 12, height: 5, fill: color });
+      } else if (duration === 'eighth') {
+        ops.push({ kind: 'glyph', glyph: 'restEighth', x, y: midY, scale: 1.05, fill: color });
+      } else {
+        ops.push({ kind: 'glyph', glyph: 'restQuarter', x, y: midY, scale: 1.05, fill: color });
+      }
+      noteAnchors.push({ x, y: midY });
+      continue;
+    }
+
+    const sortedPitches = isRhythm
+      ? [makePitch('B', 4)]
+      : [...item.pitches].sort((a, b) => a.diatonicStep - b.diatonicStep);
+
+    const offsets = sortedPitches.map((p) => (isRhythm ? 0 : staffOffsetFromMiddleLine(p, clef)));
+    const avgOffset = offsets.reduce((a, b) => a + b, 0) / Math.max(1, offsets.length);
+    const stemUp = isRhythm ? true : avgOffset < 0;
+
+    const ys = offsets.map((o) => midY - o * HALF_SPACE);
+    noteAnchors.push({ x, y: ys[0] ?? midY });
+
+    const isHollow = duration === 'whole' || duration === 'half' || duration === 'dotted-half';
+    const isDotted = duration === 'dotted-half' || duration === 'dotted-quarter';
+
+    let accOffsetX = 0;
+    for (let j = 0; j < sortedPitches.length; j++) {
+      const pitch = sortedPitches[j]!;
+      const offset = offsets[j]!;
+      const y = ys[j]!;
+      const prevOffset = j > 0 ? offsets[j - 1]! : -99;
+      const headShiftX = j > 0 && offset - prevOffset === 1 ? (stemUp ? 12 : -12) : 0;
+      const headX = x + headShiftX;
+
+      if (!isRhythm) {
+        if (offset >= 6) {
+          for (let l = 6; l <= offset; l += 2) {
+            const ly = midY - l * HALF_SPACE;
+            ops.push({ kind: 'line', x1: headX - 12, y1: ly, x2: headX + 12, y2: ly, stroke: STAFF_LINE, strokeWidth: 1.2 });
+          }
+        } else if (offset <= -6) {
+          for (let l = -6; l >= offset; l -= 2) {
+            const ly = midY - l * HALF_SPACE;
+            ops.push({ kind: 'line', x1: headX - 12, y1: ly, x2: headX + 12, y2: ly, stroke: STAFF_LINE, strokeWidth: 1.2 });
+          }
+        }
+      }
+
+      ops.push({
+        kind: 'ellipse',
+        cx: headX,
+        cy: y,
+        rx: duration === 'whole' ? 7.6 : 6.8,
+        ry: 5.1,
+        rotate: duration === 'whole' ? 0 : -18,
+        fill: isHollow ? '#FCFBF8' : color,
+        stroke: color,
+        strokeWidth: isHollow ? 2.1 : 0,
+      });
+
+      if (isDotted) {
+        const dotY = Math.abs(offset) % 2 === 0 ? y - 3.5 : y;
+        ops.push({ kind: 'circle', cx: headX + 11.5, cy: dotY, r: 2, fill: color });
+      }
+
+      if (!isRhythm) {
+        const acc = resolveDisplayedAccidental(pitch, input.keySignature, item.forceAccidental);
+        if (acc) {
+          ops.push({
+            kind: 'glyph',
+            glyph: acc,
+            x: x - 15 - accOffsetX,
+            y,
+            scale: 0.95,
+            fill: color,
+          });
+          accOffsetX += 11;
+        }
+      }
+    }
+
+    if (duration !== 'whole') {
+      const topY = Math.min(...ys);
+      const botY = Math.max(...ys);
+      const stemX = stemUp ? x + 6 : x - 6;
+      const stemStartY = stemUp ? botY : topY;
+      const stemTipY = stemUp ? topY - 32 : botY + 32;
+      ops.push({ kind: 'line', x1: stemX, y1: stemStartY, x2: stemX, y2: stemTipY, stroke: color, strokeWidth: 1.6 });
+
+      if (duration === 'eighth') {
+        if (item.beamGroup !== undefined) {
+          const list = beamEntries.get(item.beamGroup) ?? [];
+          list.push({ x: stemX, stemTipY, stemUp, color });
+          beamEntries.set(item.beamGroup, list);
+        } else {
+          ops.push({
+            kind: 'glyph',
+            glyph: stemUp ? 'flagUp' : 'flagDown',
+            x: stemX,
+            y: stemTipY,
+            scale: 0.85,
+            fill: color,
+          });
+        }
+      }
+    }
+
+    if (item.label) {
+      ops.push({
+        kind: 'text',
+        x,
+        y: midY + (isRhythm ? 28 : 42),
+        text: item.label,
+        fill: color,
+        fontSize: 11,
+        fontWeight: 600,
+        anchor: 'middle',
+      });
+    }
+  }
+
+  for (const entries of beamEntries.values()) {
+    if (entries.length < 2) continue;
+    const first = entries[0]!;
+    const last = entries[entries.length - 1]!;
+    const targetY = first.stemUp
+      ? Math.min(...entries.map((e) => e.stemTipY))
+      : Math.max(...entries.map((e) => e.stemTipY));
+    for (const e of entries) {
+      if (e.stemTipY !== targetY) {
+        ops.push({ kind: 'line', x1: e.x, y1: e.stemTipY, x2: e.x, y2: targetY, stroke: e.color, strokeWidth: 1.6 });
+      }
+    }
+    ops.push({
+      kind: 'line',
+      x1: first.x - 0.5,
+      y1: targetY,
+      x2: last.x + 0.5,
+      y2: targetY,
+      stroke: first.color,
+      strokeWidth: 4.2,
+    });
+  }
+
+  if (input.arcBetween) {
+    const a = noteAnchors[input.arcBetween.fromIndex];
+    const b = noteAnchors[input.arcBetween.toIndex];
+    if (a && b) {
+      const topY = Math.min(a.y, b.y) - 22;
+      ops.push({
+        kind: 'arc',
+        x1: a.x,
+        y1: topY + 10,
+        cx: (a.x + b.x) / 2,
+        cy: topY - 8,
+        x2: b.x,
+        y2: topY + 10,
+        stroke: '#2563EB',
+        strokeWidth: 1.4,
+      });
+      if (input.arcBetween.label) {
+        ops.push({
+          kind: 'text',
+          x: (a.x + b.x) / 2,
+          y: topY - 4,
+          text: input.arcBetween.label,
+          fill: '#2563EB',
+          fontSize: 11,
+          fontWeight: 600,
+          anchor: 'middle',
+        });
+      }
+    }
+  }
+
+  if (input.playheadProgress !== undefined && input.playheadProgress >= 0 && input.playheadProgress <= 1) {
+    const px = contentStartX + input.playheadProgress * usableWidth;
+    ops.push({
+      kind: 'line',
+      x1: px,
+      y1: trebleMidY - 26,
+      x2: px,
+      y2: trebleMidY + 26,
+      stroke: '#E11D48',
+      strokeWidth: 2,
+    });
+  }
+
+  return { width, height, ops, noteXs };
+}
