@@ -180,7 +180,7 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
   const width = input.width ?? 340;
   const isGrand = input.mode === 'grand';
   const isRhythm = input.mode === 'rhythm';
-  const height = isGrand ? 210 : isRhythm ? 92 : 136;
+  const height = isGrand ? 216 : isRhythm ? 96 : 154;
   const ops: DrawOp[] = [];
 
   const leftPad = isGrand ? 22 : 14;
@@ -441,10 +441,12 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
     }
 
     if (item.label) {
+      const lowestNoteY = Math.max(...ys, midY);
+      const labelY = Math.max(midY + (isRhythm ? 28 : 44), lowestNoteY + 19);
       ops.push({
         kind: 'text',
         x,
-        y: midY + (isRhythm ? 28 : 42),
+        y: labelY,
         text: item.label,
         fill: color,
         fontSize: 11,
