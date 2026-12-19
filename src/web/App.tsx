@@ -32,9 +32,9 @@ const DISPLAY_LABEL: Record<DisplayMode, string> = {
 
 const HINT_CYCLE: readonly HintLevel[] = ['beginner', 'guided', 'bare'];
 const HINT_LABEL: Record<HintLevel, string> = {
-  beginner: '提示: 新手',
-  guided: '提示: 半脱拐',
-  bare: '提示: 纯真琴',
+  beginner: '全提示',
+  guided: '半脱拐',
+  bare: '纯真琴',
 };
 
 function NavIcon({ tab }: { tab: TabId }) {
@@ -139,6 +139,7 @@ export function App() {
           >
             {prefs.muted ? '静音中' : '声音开'}
           </button>
+          <span class="top-divider" aria-hidden="true" />
           <button
             type="button"
             class="pill-btn"
@@ -147,6 +148,7 @@ export function App() {
           >
             {DISPLAY_LABEL[prefs.displayMode]}
           </button>
+          <span class="top-divider" aria-hidden="true" />
           <button
             type="button"
             class={`pill-btn ${prefs.hintLevel === 'bare' ? 'active' : ''}`}

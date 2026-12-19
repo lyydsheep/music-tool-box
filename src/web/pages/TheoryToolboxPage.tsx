@@ -40,12 +40,12 @@ interface RecordedNote {
 }
 
 const SUB_TOOLS: readonly { id: SubToolId; label: string }[] = [
-  { id: 'cards', label: '乐理速查卡' },
-  { id: 'scales', label: '音阶与指法' },
-  { id: 'chords', label: '和弦与进行' },
+  { id: 'cards', label: '乐理速查' },
+  { id: 'scales', label: '音阶指法' },
+  { id: 'chords', label: '和弦进行' },
   { id: 'symbols', label: '记号速查' },
   { id: 'cof', label: '五度圈' },
-  { id: 'piano', label: '自由小钢琴' },
+  { id: 'piano', label: '自由钢琴' },
 ];
 
 function computeChordKeyboardStartMidi(midis: readonly number[]): number {
@@ -69,12 +69,23 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
     props.onOpenTheoryCard?.(cardId);
   };
 
+  const seenCount = THEORY_CARDS.filter(
+    (card) => props.prefs.seenIntroIds.includes(card.id) || viewedCardIds.includes(card.id),
+  ).length;
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      <header class="page-masthead">
+        <div>
+          <div class="page-kicker">THEORY &amp; REFERENCE</div>
+          <h1 class="page-title">乐理工具</h1>
+        </div>
+      </header>
+
       <div
         role="tablist"
         aria-label="乐理与工具箱模块切换"
-        class="tab-strip-fade"
+        class="underline-tabs"
       >
         {SUB_TOOLS.map((tool) => {
           const active = subTool === tool.id;
@@ -85,8 +96,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
               role="tab"
               aria-selected={active}
               data-testid={`theory-sub-${tool.id}`}
-              class={`chip${active ? ' active' : ''}`}
-              style={{ flexShrink: 0, padding: '6px 8px' }}
+              class={`underline-tab${active ? ' active' : ''}`}
               onClick={() => {
                 triggerHaptic('tap');
                 setSubTool(tool.id);
@@ -99,48 +109,73 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
       </div>
 
       {subTool === 'cards' && (
-        <div class="paper-card">
-          <div class="section-head">
-            <div>
-              <h2 class="section-title">零基础 6 张乐理速查卡</h2>
-              <p class="section-sub">每张 1 分钟看懂，带键盘、五线谱与实时示范音</p>
-            </div>
+        <section style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div class="section-rule">
+            <h2 class="section-title">基础乐理速查卡</h2>
+            <span class="section-sub mono tnum">
+              {seenCount} / {THEORY_CARDS.length} 已读
+            </span>
           </div>
-          <div class="grid-2">
-            {THEORY_CARDS.map((card) => {
-              const seen = props.prefs.seenIntroIds.includes(card.id) || viewedCardIds.includes(card.id);
+          <p class="section-sub" style={{ marginBottom: '2px' }}>
+            每课配有五线谱、键盘标注与实时示范音
+          </p>
+
+          <div class="editorial-list" style={{ borderTop: '1px solid var(--rule)' }}>
+            {THEORY_CARDS.map((card, idx) => {
+              const seen =
+                props.prefs.seenIntroIds.includes(card.id) || viewedCardIds.includes(card.id);
+              const idxLabel = String(idx + 1).padStart(2, '0');
               return (
                 <button
                   key={card.id}
                   type="button"
-                  class="stage-card"
+                  class="editorial-row"
                   data-testid={`theory-card-${card.id}`}
                   onClick={() => handleOpenCard(card.id)}
                 >
-                  <div class="row-between" style={{ width: '100%' }}>
-                    <span class="stage-badge">{card.badge}</span>
+                  <span class="editorial-idx">{idxLabel}</span>
+                  <div class="editorial-row-main">
+                    <span class="editorial-row-title">{card.title}</span>
+                    <span class="editorial-row-sub">{card.subtitle}</span>
+                  </div>
+                  <div class="editorial-row-meta">
                     {seen && (
                       <span
                         style={{
-                          fontSize: '10px',
-                          fontWeight: 700,
-                          color: 'var(--success)',
-                          background: 'var(--success-soft)',
-                          padding: '1px 6px',
-                          borderRadius: '999px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          color: 'var(--ok)',
+                          fontFamily: 'var(--font-sans)',
+                          fontWeight: 500,
                         }}
                       >
-                        已看
+                        <span class="read-dot" aria-hidden="true" />
+                        已读
                       </span>
                     )}
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 14 14"
+                      aria-hidden="true"
+                      style={{ color: 'var(--ink-3)', flexShrink: 0 }}
+                    >
+                      <path
+                        d="M5 3.25L8.75 7L5 10.75"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.25"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
                   </div>
-                  <div class="stage-name">{card.title}</div>
-                  <div class="stage-desc">{card.subtitle}</div>
                 </button>
               );
             })}
           </div>
-        </div>
+        </section>
       )}
 
       {subTool === 'scales' && <ScaleFingeringSection prefs={props.prefs} />}
@@ -224,67 +259,72 @@ function ScaleFingeringSection(props: { prefs: UserPreferences }) {
     pitches.some((p) => p.accidental < 0) || KEY_SIGNATURES[scale.keySignature].fifths < 0;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div class="paper-card">
-        <div class="section-head">
-          <div>
-            <h2 class="section-title">常用音阶与标准指法</h2>
-            <p class="section-sub">{scale.summaryZh}</p>
-          </div>
+    <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      <div>
+        <div class="section-rule">
+          <h2 class="section-title">常用音阶与标准指法</h2>
+          <span class="mono" style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
+            {scale.nameZh}
+          </span>
+        </div>
+        <p class="section-sub" style={{ marginTop: '4px' }}>
+          {scale.summaryZh}
+        </p>
+      </div>
+
+      <div class="chip-row">
+        {BEGINNER_SCALES.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            class={`chip${s.id === scale.id ? ' active' : ''}`}
+            onClick={() => {
+              triggerHaptic('tap');
+              setScaleId(s.id);
+            }}
+          >
+            {s.nameZh}
+          </button>
+        ))}
+      </div>
+
+      <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
+        <div class="segmented" role="group" aria-label="选择左右手">
+          <button
+            type="button"
+            class={hand === 'right' ? 'active' : ''}
+            onClick={() => setHand('right')}
+          >
+            右手上行
+          </button>
+          <button
+            type="button"
+            class={hand === 'left' ? 'active' : ''}
+            onClick={() => setHand('left')}
+          >
+            左手上行
+          </button>
         </div>
 
-        <div class="chip-row" style={{ marginBottom: '10px' }}>
-          {BEGINNER_SCALES.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              class={`chip${s.id === scale.id ? ' active' : ''}`}
-              onClick={() => {
-                triggerHaptic('tap');
-                setScaleId(s.id);
-              }}
-            >
-              {s.nameZh}
-            </button>
-          ))}
+        <div class="segmented" role="group" aria-label="选择演示速度">
+          <button
+            type="button"
+            class={speed === 'slow' ? 'active' : ''}
+            onClick={() => setSpeed('slow')}
+          >
+            慢速
+          </button>
+          <button
+            type="button"
+            class={speed === 'medium' ? 'active' : ''}
+            onClick={() => setSpeed('medium')}
+          >
+            中速
+          </button>
         </div>
+      </div>
 
-        <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
-          <div class="segmented" role="group" aria-label="选择左右手">
-            <button
-              type="button"
-              class={hand === 'right' ? 'active' : ''}
-              onClick={() => setHand('right')}
-            >
-              右手上行
-            </button>
-            <button
-              type="button"
-              class={hand === 'left' ? 'active' : ''}
-              onClick={() => setHand('left')}
-            >
-              左手上行
-            </button>
-          </div>
-
-          <div class="segmented" role="group" aria-label="选择演示速度">
-            <button
-              type="button"
-              class={speed === 'slow' ? 'active' : ''}
-              onClick={() => setSpeed('slow')}
-            >
-              慢速
-            </button>
-            <button
-              type="button"
-              class={speed === 'medium' ? 'active' : ''}
-              onClick={() => setSpeed('medium')}
-            >
-              中速
-            </button>
-          </div>
-        </div>
-
+      <div class="sheet-stage">
         <StaffView
           mode={hand === 'right' ? 'treble' : 'bass'}
           keySignature={scale.keySignature}
@@ -297,53 +337,54 @@ function ScaleFingeringSection(props: { prefs: UserPreferences }) {
           }))}
           ariaLabel={`${scale.nameZh}${hand === 'right' ? '右手' : '左手'}音阶五线谱`}
         />
-
-        <div style={{ marginTop: '10px' }}>
-          <PianoKeyboard
-            startMidi={pitches[0]!.midi}
-            whiteKeyCount={8}
-            preferFlat={scalePreferFlat}
-            displayMode={props.prefs.displayMode}
-            hintLevel="beginner"
-            fingerLabels={fingerLabels}
-            highlightMidis={activeMidi !== undefined ? [activeMidi] : []}
-            correctMidis={turnMidi !== undefined && activeMidi !== turnMidi ? [turnMidi] : []}
-            onPress={(midi) => {
-              audioEngine.unlock();
-              triggerHaptic('tap');
-              audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.78 });
-              const foundIdx = pitches.findIndex((p) => p.midi === midi);
-              if (foundIdx !== -1) setPlayingIdx(foundIdx);
-            }}
-          />
-        </div>
-
-        <div
-          class={`feedback-box ${isAtTurnPoint ? 'correct' : 'info'}`}
-          style={{ marginTop: '10px' }}
-          data-testid="scale-turn-callout"
-        >
-          <div style={{ fontWeight: 700 }}>
-            {isAtTurnPoint ? '⚡ 正在经过转指关键点！' : '转指要点提醒'}
-          </div>
-          <div>{turnTip}</div>
-        </div>
-
-        <div class="row-between" style={{ marginTop: '10px' }}>
-          <div style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
-            指法顺序：{fingerings.join(' - ')}
-          </div>
-          <button
-            type="button"
-            class="primary-btn"
-            data-testid="scale-play-btn"
-            onClick={handlePlayScale}
-          >
-            {isPlaying ? '停止演示' : '演示指法'}
-          </button>
-        </div>
       </div>
-    </div>
+
+      <PianoKeyboard
+        startMidi={pitches[0]!.midi}
+        whiteKeyCount={8}
+        preferFlat={scalePreferFlat}
+        displayMode={props.prefs.displayMode}
+        hintLevel="beginner"
+        fingerLabels={fingerLabels}
+        highlightMidis={activeMidi !== undefined ? [activeMidi] : []}
+        correctMidis={turnMidi !== undefined && activeMidi !== turnMidi ? [turnMidi] : []}
+        onPress={(midi) => {
+          audioEngine.unlock();
+          triggerHaptic('tap');
+          audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.78 });
+          const foundIdx = pitches.findIndex((p) => p.midi === midi);
+          if (foundIdx !== -1) setPlayingIdx(foundIdx);
+        }}
+      />
+
+      <div
+        class={`feedback-box ${isAtTurnPoint ? 'correct' : 'info'}`}
+        data-testid="scale-turn-callout"
+      >
+        <div style={{ fontWeight: 600 }}>
+          {isAtTurnPoint ? '当前音：转指关键位置' : '转指要点'}
+        </div>
+        <div style={{ color: 'var(--ink-2)' }}>{turnTip}</div>
+      </div>
+
+      <div
+        class="row-between"
+        style={{ paddingTop: '12px', borderTop: '1px solid var(--rule)' }}
+      >
+        <div class="mono tnum" style={{ fontSize: '12px', color: 'var(--ink-2)', whiteSpace: 'nowrap' }}>
+          指法：{fingerings.join('-')}
+        </div>
+        <button
+          type="button"
+          class={isPlaying ? 'primary-btn accent' : 'primary-btn'}
+          data-testid="scale-play-btn"
+          style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+          onClick={handlePlayScale}
+        >
+          {isPlaying ? '停止演示' : '演示指法'}
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -442,16 +483,21 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div class="paper-card">
-        <div class="section-head">
-          <div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+      <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div>
+          <div class="section-rule">
             <h2 class="section-title">常用三和弦字典与转位</h2>
-            <p class="section-sub">点击和弦或切换转位，立刻在谱面与琴键上看到组成音</p>
+            <span class="mono" style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ink)' }}>
+              {chord.symbol}
+            </span>
           </div>
+          <p class="section-sub" style={{ marginTop: '4px' }}>
+            选择和弦与转位，在谱面和琴键上查看组成音
+          </p>
         </div>
 
-        <div class="chip-row" style={{ marginBottom: '10px' }}>
+        <div class="chip-row">
           {BEGINNER_CHORDS.map((c) => (
             <button
               key={c.id}
@@ -465,7 +511,7 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
           ))}
         </div>
 
-        <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+        <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
           <div class="segmented" role="group" aria-label="和弦转位">
             {([0, 1, 2] as const).map((inv) => (
               <button
@@ -480,19 +526,21 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
             ))}
           </div>
 
-          <div class="row-wrap">
+          <div class="row-wrap" style={{ gap: '6px' }}>
             <button
               type="button"
-              class="pill-btn active"
+              class="secondary-btn"
               data-testid="chord-play-block"
+              style={{ minHeight: '34px', padding: '5px 11px', fontSize: '12px' }}
               onClick={() => playCurrentChord(0)}
             >
               柱式齐奏
             </button>
             <button
               type="button"
-              class="pill-btn"
+              class="secondary-btn"
               data-testid="chord-play-arp"
+              style={{ minHeight: '34px', padding: '5px 11px', fontSize: '12px' }}
               onClick={() => playCurrentChord(130)}
             >
               分解琶音
@@ -500,99 +548,133 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
           </div>
         </div>
 
-        <StaffView
-          mode="treble"
-          notes={[
-            {
-              pitches: chordPitches,
-              duration: 'whole',
-              highlight: 'active',
-              label: `${chord.symbol} (${INVERSION_LABELS[inversion]})`,
-            },
-          ]}
-          ariaLabel={`${chord.nameZh}${INVERSION_LABELS[inversion]}五线谱`}
-        />
-
-        <div style={{ marginTop: '8px' }}>
-          <PianoKeyboard
-            startMidi={chordStartMidi}
-            whiteKeyCount={8}
-            preferFlat={chordPreferFlat}
-            displayMode={props.prefs.displayMode}
-            hintLevel="beginner"
-            highlightMidis={chordMidis}
-            onPress={(midi) => {
-              audioEngine.unlock();
-              triggerHaptic('tap');
-              audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.78 });
-            }}
+        <div class="sheet-stage">
+          <StaffView
+            mode="treble"
+            notes={[
+              {
+                pitches: chordPitches,
+                duration: 'whole',
+                highlight: 'active',
+                label: `${chord.symbol} (${INVERSION_LABELS[inversion]})`,
+              },
+            ]}
+            ariaLabel={`${chord.nameZh}${INVERSION_LABELS[inversion]}五线谱`}
           />
         </div>
 
-        <div class="feedback-box info" style={{ marginTop: '10px' }}>
-          <div style={{ fontWeight: 700 }}>
-            {chord.nameZh} · {INVERSION_LABELS[inversion]}（组成音：
-            {chordPitches.map((p) => p.label).join(' - ')}）
-          </div>
-          <div>{chord.feelingZh}</div>
-        </div>
-      </div>
+        <PianoKeyboard
+          startMidi={chordStartMidi}
+          whiteKeyCount={8}
+          preferFlat={chordPreferFlat}
+          displayMode={props.prefs.displayMode}
+          hintLevel="beginner"
+          highlightMidis={chordMidis}
+          onPress={(midi) => {
+            audioEngine.unlock();
+            triggerHaptic('tap');
+            audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.78 });
+          }}
+        />
 
-      <div class="paper-card">
-        <div class="section-head">
-          <div>
-            <h3 class="section-title">4 组经典流行伴奏和弦进行</h3>
-            <p class="section-sub">点播放连续听 4 个和弦，观察键盘实时移动</p>
+        <div class="feedback-box info">
+          <div style={{ fontWeight: 600 }}>
+            {chord.nameZh} · {INVERSION_LABELS[inversion]}
+            <span class="mono" style={{ marginLeft: '8px', fontSize: '12px', color: 'var(--ink-2)' }}>
+              {chordPitches.map((p) => p.label).join(' – ')}
+            </span>
           </div>
+          <div style={{ color: 'var(--ink-2)' }}>{chord.feelingZh}</div>
+        </div>
+      </section>
+
+      <section style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        <div>
+          <div class="section-rule">
+            <h3 class="section-title">经典流行伴奏和弦进行</h3>
+            <span class="section-sub mono tnum">{POP_PROGRESSIONS.length} 组</span>
+          </div>
+          <p class="section-sub" style={{ marginTop: '4px' }}>
+            连续试听 4 个和弦并观察键盘上的和声移动
+          </p>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '10px' }}>
+        <div class="editorial-list" style={{ borderTop: '1px solid var(--rule)' }}>
           {POP_PROGRESSIONS.map((prog, idx) => {
             const active = playingProgIdx === idx;
             return (
               <div
                 key={prog.id}
                 style={{
-                  border: active ? '1.5px solid var(--accent)' : '1px solid var(--border-soft)',
-                  background: active ? 'var(--accent-soft)' : 'var(--bg-page)',
-                  borderRadius: 'var(--radius-md)',
-                  padding: '10px 12px',
+                  borderBottom: '1px solid var(--rule)',
+                  background: active ? 'var(--accent-tint)' : 'transparent',
+                  padding: '12px 6px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: '6px',
+                  gap: '8px',
+                  transition: 'background 0.12s',
                 }}
               >
-                <div class="row-between">
-                  <div>
-                    <div style={{ fontSize: '13.5px', fontWeight: 700 }}>{prog.nameZh}</div>
-                    <div style={{ fontSize: '11.5px', color: 'var(--ink-secondary)' }}>{prog.vibeZh}</div>
+                <div class="row-between" style={{ alignItems: 'flex-start' }}>
+                  <div style={{ display: 'flex', gap: '12px', minWidth: 0 }}>
+                    <span class="editorial-idx" style={{ paddingTop: '2px' }}>
+                      {String(idx + 1).padStart(2, '0')}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--ink)' }}>
+                        {prog.nameZh}
+                      </div>
+                      <div style={{ fontSize: '12px', color: 'var(--ink-2)', marginTop: '2px' }}>
+                        {prog.vibeZh}
+                      </div>
+                    </div>
                   </div>
                   <button
                     type="button"
-                    class={active ? 'secondary-btn' : 'pill-btn active'}
+                    class={active ? 'primary-btn accent' : 'secondary-btn'}
                     data-testid={`prog-play-${idx}`}
-                    style={{ flexShrink: 0 }}
+                    style={{
+                      flexShrink: 0,
+                      minHeight: '34px',
+                      padding: '5px 11px',
+                      fontSize: '12px',
+                    }}
                     onClick={() => handlePlayProgression(idx)}
                   >
-                    {active ? '停止' : '▶ 播放'}
+                    {active ? '停止' : '播放进行'}
                   </button>
                 </div>
 
-                <div class="chip-row">
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '6px',
+                    paddingLeft: '42px',
+                  }}
+                >
                   {prog.chordIds.map((cid, cIdx) => {
                     const isCurrent = active && progStepIdx === cIdx;
                     return (
                       <span
                         key={`${prog.id}-${cIdx}`}
-                        class={`chip${isCurrent ? ' active' : ''}`}
-                        style={{ pointerEvents: 'none', padding: '3px 10px' }}
+                        class="mono"
+                        style={{
+                          fontSize: '12px',
+                          fontWeight: isCurrent ? 700 : 500,
+                          color: isCurrent ? 'var(--bg-paper)' : 'var(--ink)',
+                          background: isCurrent ? 'var(--accent)' : 'var(--bg-tint)',
+                          borderRadius: '4px',
+                          padding: '2px 8px',
+                        }}
                       >
                         {cid}
                       </span>
                     );
                   })}
-                  <span style={{ fontSize: '11px', color: 'var(--ink-muted)', alignSelf: 'center' }}>
-                    ({prog.numerals})
+                  <span class="mono" style={{ fontSize: '11px', color: 'var(--ink-3)', marginLeft: '4px' }}>
+                    {prog.numerals}
                   </span>
                 </div>
               </div>
@@ -613,7 +695,7 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
             audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.75 });
           }}
         />
-      </div>
+      </section>
     </div>
   );
 }
@@ -659,14 +741,15 @@ function SymbolsLookupSection() {
     category === 'all' ? ['dynamics', 'articulation', 'repeat-pedal'] : [category];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div class="paper-card">
-        <div class="section-head">
-          <div>
-            <h2 class="section-title">常见乐谱记号速查</h2>
-            <p class="section-sub">每个记号都配有真实对比示范，听一次就记住</p>
-          </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+      <div>
+        <div class="section-rule">
+          <h2 class="section-title">常见乐谱记号速查</h2>
+          <span class="section-sub mono tnum">{MUSIC_SYMBOLS.length} 项</span>
         </div>
+        <p class="section-sub" style={{ marginTop: '4px', marginBottom: '10px' }}>
+          每个记号配有对照音频示范
+        </p>
 
         <div class="chip-row">
           <button
@@ -692,74 +775,90 @@ function SymbolsLookupSection() {
       {categoriesToShow.map((cat) => {
         const items = MUSIC_SYMBOLS.filter((s) => s.category === cat);
         return (
-          <div key={cat} class="paper-card">
-            <div class="section-head">
+          <section key={cat} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <div class="section-rule">
               <h3 class="section-title">{SYMBOL_CATEGORY_LABELS[cat]}</h3>
-              <span class="section-sub">{items.length} 项</span>
+              <span class="section-sub mono tnum">{items.length} 项</span>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div class="editorial-list">
               {items.map((item) => {
                 const isPlaying = playingId === item.id;
                 return (
                   <div
                     key={item.id}
                     style={{
-                      border: isPlaying ? '1.5px solid var(--accent)' : '1px solid var(--border-soft)',
-                      background: isPlaying ? 'var(--accent-soft)' : 'var(--bg-page)',
-                      borderRadius: 'var(--radius-md)',
-                      padding: '10px 12px',
+                      borderBottom: '1px solid var(--rule)',
+                      background: isPlaying ? 'var(--accent-tint)' : 'transparent',
+                      padding: '13px 4px',
                       display: 'flex',
-                      flexDirection: 'column',
-                      gap: '6px',
+                      alignItems: 'flex-start',
+                      gap: '12px',
+                      transition: 'background 0.12s',
                     }}
                   >
-                    <div class="row-between">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <span
-                          style={{
-                            minWidth: '48px',
-                            textAlign: 'center',
-                            padding: '4px 8px',
-                            borderRadius: '8px',
-                            background: 'var(--bg-card)',
-                            border: '1px solid var(--border-soft)',
-                            fontSize: '15px',
-                            fontWeight: 700,
-                            fontStyle: item.category === 'dynamics' ? 'italic' : 'normal',
-                            color: 'var(--ink-primary)',
-                          }}
-                        >
-                          {item.glyph}
+                    <div
+                      class="serif"
+                      style={{
+                        width: '48px',
+                        flexShrink: 0,
+                        textAlign: 'center',
+                        fontSize: '22px',
+                        fontWeight: 700,
+                        lineHeight: 1.2,
+                        fontStyle: item.category === 'dynamics' ? 'italic' : 'normal',
+                        color: isPlaying ? 'var(--accent)' : 'var(--ink)',
+                        paddingTop: '1px',
+                      }}
+                    >
+                      {item.glyph}
+                    </div>
+
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--ink)' }}>
+                          {item.nameZh}
                         </span>
-                        <div>
-                          <div style={{ fontSize: '14px', fontWeight: 700 }}>{item.nameZh}</div>
-                          <div style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>{item.englishName}</div>
-                        </div>
+                        <span class="mono" style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
+                          {item.englishName}
+                        </span>
                       </div>
-
-                      <button
-                        type="button"
-                        class={`pill-btn${isPlaying ? ' active' : ''}`}
-                        data-testid={`symbol-demo-${item.id}`}
-                        style={{ flexShrink: 0 }}
-                        onClick={() => handlePlaySymbol(item)}
+                      <div
+                        style={{
+                          fontSize: '12.5px',
+                          lineHeight: 1.5,
+                          color: 'var(--ink-2)',
+                          marginTop: '3px',
+                        }}
                       >
-                        {isPlaying ? '播放中…' : '▶ 听效果'}
-                      </button>
+                        {item.plainExplanation}
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: 'var(--ink-3)', marginTop: '3px' }}>
+                        {item.demoHint}
+                      </div>
                     </div>
 
-                    <div style={{ fontSize: '12.5px', lineHeight: 1.5, color: 'var(--ink-primary)' }}>
-                      {item.plainExplanation}
-                    </div>
-                    <div style={{ fontSize: '11.5px', color: 'var(--ink-secondary)' }}>
-                      试听提示：{item.demoHint}
-                    </div>
+                    <button
+                      type="button"
+                      class="secondary-btn"
+                      data-testid={`symbol-demo-${item.id}`}
+                      style={{
+                        flexShrink: 0,
+                        minHeight: '34px',
+                        padding: '5px 10px',
+                        fontSize: '12px',
+                        borderColor: isPlaying ? 'var(--accent)' : 'var(--rule-strong)',
+                        color: isPlaying ? 'var(--accent)' : 'var(--ink)',
+                      }}
+                      onClick={() => handlePlaySymbol(item)}
+                    >
+                      {isPlaying ? '播放中' : '听效果'}
+                    </button>
                   </div>
                 );
               })}
             </div>
-          </div>
+          </section>
         );
       })}
     </div>
@@ -778,7 +877,7 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
   const [isReplaying, setIsReplaying] = useState(false);
   const [recorded, setRecorded] = useState<RecordedNote[]>([]);
   const [replayMidis, setReplayMidis] = useState<number[]>([]);
-  const [lastPlayedLabel, setLastPlayedLabel] = useState<string>('点击下方任意琴键开始自由弹奏');
+  const [lastPlayedLabel, setLastPlayedLabel] = useState<string>('点击琴键开始弹奏');
 
   const isRecordingRef = useRef(false);
   const recordOriginMsRef = useRef<number | null>(null);
@@ -821,7 +920,7 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
     audioEngine.unlock();
     triggerHaptic('tap');
     audioEngine.playNote(midi, { durationSec: 0.9, velocity: 0.8 });
-    setLastPlayedLabel(`当前弹奏：${key.pitch.name}（${key.pitch.solfegeLabel}）`);
+    setLastPlayedLabel(`${key.pitch.name}（${key.pitch.solfegeLabel}）`);
 
     if (isRecordingRef.current) {
       const now = performance.now();
@@ -867,7 +966,7 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
 
       const onId = window.setTimeout(() => {
         const p = pitchFromMidi(note.midi);
-        setLastPlayedLabel(`正在回放：${p.name}（${p.solfegeLabel}）`);
+        setLastPlayedLabel(`回放：${p.name}（${p.solfegeLabel}）`);
         setReplayMidis((prev) => (prev.includes(note.midi) ? prev : [...prev, note.midi]));
         audioEngine.playNote(note.midi, {
           durationSec: Math.max(0.25, note.durationMs / 1000),
@@ -897,22 +996,32 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
     nextNoteIndexRef.current = 0;
     activePressRef.current.clear();
     setRecorded([]);
-    setLastPlayedLabel('录音已清空，可随时重新弹奏');
+    setLastPlayedLabel('录音已清空');
   };
 
   return (
-    <div class="paper-card">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">自由小钢琴 & 随手录音</h2>
-          <p class="section-sub">支持滑奏与多指按压，随时录一段旋律听回放</p>
+    <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      <div>
+        <div class="section-rule">
+          <h2 class="section-title">自由小钢琴与随手录音</h2>
+          <span
+            class="mono tnum"
+            data-testid="mini-rec-count"
+            style={{
+              fontSize: '11px',
+              fontWeight: isRecording ? 700 : 500,
+              color: isRecording ? 'var(--accent)' : 'var(--ink-3)',
+            }}
+          >
+            已录 {recorded.length} 音
+          </span>
         </div>
-        <span class="stage-badge" data-testid="mini-rec-count">
-          已录 {recorded.length} 音
-        </span>
+        <p class="section-sub" style={{ marginTop: '4px' }}>
+          支持滑奏与多指按压，可录制旋律并回放
+        </p>
       </div>
 
-      <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+      <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
         <div class="segmented" role="group" aria-label="切换键盘音区">
           <button
             type="button"
@@ -937,7 +1046,9 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
           </button>
         </div>
 
-        <span style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>{lastPlayedLabel}</span>
+        <span class="mono" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
+          {lastPlayedLabel}
+        </span>
       </div>
 
       <PianoKeyboard
@@ -951,14 +1062,17 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
         onRelease={handleKeyRelease}
       />
 
-      <div class="row-wrap" style={{ marginTop: '12px' }}>
+      <div
+        class="row-wrap"
+        style={{ paddingTop: '12px', borderTop: '1px solid var(--rule)' }}
+      >
         <button
           type="button"
-          class={isRecording ? 'pill-btn warn' : 'primary-btn'}
+          class={isRecording ? 'primary-btn accent' : 'primary-btn'}
           data-testid="mini-rec-btn"
           onClick={handleToggleRecord}
         >
-          {isRecording ? '■ 停止录音' : '● 开始录音'}
+          {isRecording ? '停止录音' : '开始录音'}
         </button>
 
         <button
@@ -966,22 +1080,26 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
           class="secondary-btn"
           data-testid="mini-replay-btn"
           disabled={recorded.length === 0}
-          style={recorded.length === 0 ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+          style={recorded.length === 0 ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
           onClick={handleReplay}
         >
-          {isReplaying ? '停止回放' : '▶ 回放录音'}
+          {isReplaying ? '停止回放' : '回放录音'}
         </button>
 
         <button
           type="button"
           class="secondary-btn"
           disabled={recorded.length === 0 && !isRecording}
-          style={recorded.length === 0 && !isRecording ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+          style={
+            recorded.length === 0 && !isRecording
+              ? { opacity: 0.45, cursor: 'not-allowed' }
+              : undefined
+          }
           onClick={handleClear}
         >
           清空
         </button>
       </div>
-    </div>
+    </section>
   );
 }

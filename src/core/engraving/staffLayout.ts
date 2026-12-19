@@ -55,16 +55,16 @@ export interface StaffScene {
 
 const SPACE = 12;
 const HALF_SPACE = SPACE / 2;
-const INK = '#1F242D';
-const STAFF_LINE = '#8E97A4';
-const ANCHOR_GUIDE = '#D97706';
+const INK = '#161513';
+const STAFF_LINE = '#8A857C';
+const ANCHOR_GUIDE = '#A6651B';
 
 const HIGHLIGHT_COLOR: Record<NoteHighlight, string> = {
   default: INK,
-  active: '#2563EB',
-  correct: '#15803D',
-  wrong: '#DC2626',
-  muted: '#94A3B8',
+  active: '#C23B22',
+  correct: '#1E6B45',
+  wrong: '#B83227',
+  muted: '#A39E95',
 };
 
 const TREBLE_SHARP_OFFSETS: Record<Letter, number> = { F: 4, C: 1, G: 5, D: 2, A: -1, E: 3, B: 0 };
@@ -348,12 +348,12 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
     if (item.highlight === 'active') {
       ops.push({
         kind: 'rect',
-        x: x - 16,
-        y: midY - (isRhythm ? 26 : 36),
-        width: 32,
-        height: isRhythm ? 52 : 72,
-        fill: 'rgba(37, 99, 235, 0.09)',
-        rx: 8,
+        x: x - 15,
+        y: midY - (isRhythm ? 24 : 34),
+        width: 30,
+        height: isRhythm ? 48 : 68,
+        fill: 'rgba(194, 59, 34, 0.08)',
+        rx: 4,
       });
     }
 
@@ -538,7 +538,7 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
         cy: topY - 8,
         x2: b.x,
         y2: topY + 10,
-        stroke: '#2563EB',
+        stroke: '#C23B22',
         strokeWidth: 1.4,
       });
       if (input.arcBetween.label) {
@@ -547,7 +547,7 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
           x: (a.x + b.x) / 2,
           y: topY - 4,
           text: input.arcBetween.label,
-          fill: '#2563EB',
+          fill: '#C23B22',
           fontSize: 11,
           fontWeight: 600,
           anchor: 'middle',
@@ -566,7 +566,7 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
       y1: trebleMidY - 26,
       x2: px,
       y2: trebleMidY + 26,
-      stroke: '#E11D48',
+      stroke: '#C23B22',
       strokeWidth: 2,
     });
   }

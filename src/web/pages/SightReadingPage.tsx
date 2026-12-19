@@ -309,7 +309,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
       completeCurrentQuestion(
         cur,
         activeStageId,
-        `✓ ${q.chordNameZh ?? q.chordSymbol ?? '三和弦'} 正确！`,
+        `正确 · ${q.chordNameZh ?? q.chordSymbol ?? '三和弦'}`,
         q.targetMidis,
       );
     } else if (q.kind === 'interval' && q.interval) {
@@ -317,12 +317,12 @@ export function SightReadingPage(props: SightReadingPageProps) {
       completeCurrentQuestion(
         cur,
         activeStageId,
-        `✓ ${q.interval.nameZh}（${q.pitches[0]!.label} → ${q.pitches[1]!.label}）正确！`,
+        `正确 · ${q.interval.nameZh}（${q.pitches[0]!.label} → ${q.pitches[1]!.label}）`,
         [midi],
       );
     } else if (q.kind === 'phrase') {
       audioEngine.playNote(midi, { durationSec: 0.75, velocity: 0.76 });
-      completeCurrentQuestion(cur, activeStageId, '✓ 短乐句连弹完成！', [midi]);
+      completeCurrentQuestion(cur, activeStageId, '正确 · 短乐句连弹完成', [midi]);
     } else {
       const target = q.pitches[0]!;
       const soundMidi =
@@ -331,7 +331,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
       completeCurrentQuestion(
         cur,
         activeStageId,
-        `✓ ${target.label}（${target.solfegeLabel}）正确！`,
+        `正确 · ${target.label}（${target.solfegeLabel}）`,
         [midi],
       );
     }
@@ -362,7 +362,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
       completeCurrentQuestion(
         cur,
         activeStageId,
-        `✓ ${q.interval.nameZh}（${q.pitches[0]!.label} → ${q.pitches[1]!.label}）正确！`,
+        `正确 · ${q.interval.nameZh}（${q.pitches[0]!.label} → ${q.pitches[1]!.label}）`,
         [q.pitches[1]!.midi],
       );
     } else if (res.feedback) {
@@ -401,62 +401,58 @@ export function SightReadingPage(props: SightReadingPageProps) {
     }
   };
 
-  // --- Stage Grid Launcher ---
+  // --- Editorial Conservatory Curriculum Launcher ---
   if (!activeStageId || !session) {
     const basicStages = SIGHT_STAGES.filter((s) => s.group === 'basic');
     const advancedStages = SIGHT_STAGES.filter((s) => s.group === 'advanced');
 
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        <div class="paper-card">
-          <div class="row-between" style={{ alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-            <div style={{ minWidth: 0 }}>
-              <h2 class="section-title">识谱实战</h2>
-              <p class="section-sub" style={{ marginTop: '2px' }}>
-                按关卡循序渐进，选好局制直接开练
-              </p>
-            </div>
-            <div class="segmented" role="tablist" aria-label="练习模式">
-              <button
-                type="button"
-                class={mode === '10-quiz' ? 'active' : ''}
-                data-testid="sight-mode-10"
-                onClick={() => setMode('10-quiz')}
-              >
-                10 题短局
-              </button>
-              <button
-                type="button"
-                class={mode === '60s-sprint' ? 'active' : ''}
-                data-testid="sight-mode-60"
-                onClick={() => setMode('60s-sprint')}
-              >
-                60 秒冲刺
-              </button>
-            </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
+        <header class="page-masthead">
+          <div>
+            <div class="page-kicker">SIGHT READING</div>
+            <h1 class="page-title">识谱训练</h1>
           </div>
-        </div>
+          <div class="segmented" role="tablist" aria-label="练习模式">
+            <button
+              type="button"
+              class={mode === '10-quiz' ? 'active' : ''}
+              data-testid="sight-mode-10"
+              onClick={() => setMode('10-quiz')}
+            >
+              10 题
+            </button>
+            <button
+              type="button"
+              class={mode === '60s-sprint' ? 'active' : ''}
+              data-testid="sight-mode-60"
+              onClick={() => setMode('60s-sprint')}
+            >
+              60 秒
+            </button>
+          </div>
+        </header>
 
         <section>
-          <div class="section-head">
-            <h3 class="section-title">基础闯关（L0 到 L7）</h3>
-            <span class="section-sub">琴键 → 锚点 → 双手 → 升降调号</span>
+          <div class="section-rule">
+            <h2 class="section-title">基础阶梯 · L0–L7</h2>
+            <span class="section-sub mono">08</span>
           </div>
-          <div class="grid-2">
+          <div class="editorial-list">
             {basicStages.map((stage) => (
-              <StageCardButton key={stage.id} stage={stage} onSelect={() => startStage(stage.id)} />
+              <StageEditorialRow key={stage.id} stage={stage} onSelect={() => startStage(stage.id)} />
             ))}
           </div>
         </section>
 
         <section>
-          <div class="section-head">
-            <h3 class="section-title">看谱进阶（音程 / 乐句 / 三和弦）</h3>
-            <span class="section-sub">从单音升级到成组读谱</span>
+          <div class="section-rule">
+            <h2 class="section-title">进阶组合 · 音程 / 乐句 / 三和弦</h2>
+            <span class="section-sub mono">03</span>
           </div>
-          <div class="grid-2">
+          <div class="editorial-list">
             {advancedStages.map((stage) => (
-              <StageCardButton key={stage.id} stage={stage} onSelect={() => startStage(stage.id)} />
+              <StageEditorialRow key={stage.id} stage={stage} onSelect={() => startStage(stage.id)} />
             ))}
           </div>
         </section>
@@ -469,10 +465,10 @@ export function SightReadingPage(props: SightReadingPageProps) {
   // --- Intro Card Phase ---
   if (session.phase === 'intro-card') {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <div class="drill-layout" style={{ gap: '20px' }}>
         <div class="row-between">
-          <button type="button" class="pill-btn" onClick={handleBackToLauncher}>
-            ← 返回关卡
+          <button type="button" class="ghost-btn" onClick={handleBackToLauncher}>
+            ‹ 关卡
           </button>
           <div class="segmented" role="tablist" aria-label="练习模式">
             <button
@@ -481,7 +477,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
               data-testid="sight-mode-10"
               onClick={() => handleToggleModeInIntro('10-quiz')}
             >
-              10 题短局
+              10 题
             </button>
             <button
               type="button"
@@ -489,57 +485,73 @@ export function SightReadingPage(props: SightReadingPageProps) {
               data-testid="sight-mode-60"
               onClick={() => handleToggleModeInIntro('60s-sprint')}
             >
-              60 秒冲刺
+              60 秒
             </button>
           </div>
         </div>
 
-        <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div class="row-wrap">
-            <span class="stage-badge">{stage.badge}</span>
-            <span style={{ fontSize: '12px', color: 'var(--ink-secondary)', fontWeight: 600 }}>
-              15 秒微提示
-            </span>
+        <header class="page-masthead">
+          <div>
+            <div class="page-kicker">{stage.badge} · 练前说明</div>
+            <h1 class="page-title">{stage.title}</h1>
           </div>
-          <h2 class="section-title" style={{ fontSize: '18px' }}>
-            {stage.title} · {stage.introTitle}
-          </h2>
-          <ul
+        </header>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--ink)' }}>
+            {stage.introTitle}
+          </div>
+          <ol
             style={{
               margin: 0,
-              paddingLeft: '18px',
+              padding: 0,
+              listStyle: 'none',
               display: 'flex',
               flexDirection: 'column',
-              gap: '6px',
-              fontSize: '13px',
-              lineHeight: 1.5,
-              color: 'var(--ink-secondary)',
+              borderTop: '1px solid var(--rule)',
             }}
           >
             {stage.introBullets.map((line, i) => (
-              <li key={i}>{line}</li>
+              <li
+                key={i}
+                style={{
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  gap: '12px',
+                  padding: '11px 0',
+                  borderBottom: '1px solid var(--rule)',
+                  fontSize: '13px',
+                  lineHeight: 1.55,
+                  color: 'var(--ink-2)',
+                }}
+              >
+                <span class="mono tnum" style={{ fontSize: '11px', color: 'var(--ink-3)', flexShrink: 0 }}>
+                  {String(i + 1).padStart(2, '0')}
+                </span>
+                <span>{line}</span>
+              </li>
             ))}
-          </ul>
+          </ol>
+        </div>
 
-          <div class="row-wrap" style={{ marginTop: '4px' }}>
-            <button
-              type="button"
-              class="primary-btn"
-              data-testid="sight-start-btn"
-              onClick={handleDismissIntro}
-              style={{ flex: 1 }}
-            >
-              开始练习
-            </button>
-            <button
-              type="button"
-              class="secondary-btn"
-              data-testid="sight-theory-link"
-              onClick={() => props.onOpenTheoryCard(stage.theoryCardId)}
-            >
-              查看完整乐理卡
-            </button>
-          </div>
+        <div class="thumb-dock row-wrap" style={{ paddingTop: '8px' }}>
+          <button
+            type="button"
+            class="primary-btn"
+            data-testid="sight-start-btn"
+            onClick={handleDismissIntro}
+            style={{ flex: 1 }}
+          >
+            开始练习
+          </button>
+          <button
+            type="button"
+            class="secondary-btn"
+            data-testid="sight-theory-link"
+            onClick={() => props.onOpenTheoryCard(stage.theoryCardId)}
+          >
+            完整乐理卡
+          </button>
         </div>
       </div>
     );
@@ -554,84 +566,98 @@ export function SightReadingPage(props: SightReadingPageProps) {
 
     return (
       <div
-        class="paper-card"
+        class="drill-layout"
         data-testid="sight-summary"
-        style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
+        style={{ gap: '20px' }}
       >
-        <div class="row-between">
+        <header class="page-masthead">
           <div>
-            <span class="stage-badge">{stage.badge}</span>
-            <h2 class="section-title" style={{ fontSize: '18px', marginTop: '4px' }}>
-              {session.isMistakePractice ? `${stage.title} · 错音重练完成` : `${stage.title} · 练习结算`}
-            </h2>
+            <div class="page-kicker">
+              {stage.badge} · {session.mode === '60s-sprint' ? '60 秒' : `${session.totalQuestions} 题`}
+            </div>
+            <h1 class="page-title">
+              {session.isMistakePractice ? `${stage.title} · 错音重练` : `${stage.title} · 结算`}
+            </h1>
           </div>
-          <span class="section-sub">
-            {session.mode === '60s-sprint' ? '60 秒冲刺' : `${session.totalQuestions} 题短局`}
-          </span>
-        </div>
-
-        <div class="stat-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
-          <div class="stat-tile">
-            <div class="stat-val">{accuracy}%</div>
-            <div class="stat-lbl">正确率</div>
-          </div>
-          <div class="stat-tile">
-            <div class="stat-val">{session.correctCount}</div>
-            <div class="stat-lbl">一次答对题数</div>
-          </div>
-          <div class="stat-tile">
-            <div class="stat-val">{avgMs > 0 ? `${(avgMs / 1000).toFixed(2)}s` : '--'}</div>
-            <div class="stat-lbl">平均反应</div>
-          </div>
-          <div class="stat-tile">
-            <div class="stat-val">{session.bestStreak}</div>
-            <div class="stat-lbl">最高连对</div>
-          </div>
-        </div>
+        </header>
 
         <div>
-          <h3 class="section-title" style={{ fontSize: '14px', marginBottom: '6px' }}>
-            本局错音记录
-          </h3>
+          <div class="stat-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
+            <div class="stat-tile">
+              <div class="stat-val">{accuracy}%</div>
+              <div class="stat-lbl">正确率</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-val">{session.correctCount}</div>
+              <div class="stat-lbl">一次答对</div>
+            </div>
+          </div>
+          <div
+            class="stat-grid"
+            style={{ gridTemplateColumns: 'repeat(2, 1fr)', borderTop: 'none' }}
+          >
+            <div class="stat-tile">
+              <div class="stat-val">{avgMs > 0 ? `${(avgMs / 1000).toFixed(2)}s` : '--'}</div>
+              <div class="stat-lbl">平均反应</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-val">{session.bestStreak}</div>
+              <div class="stat-lbl">最高连对</div>
+            </div>
+          </div>
+        </div>
+
+        <section>
+          <div class="section-rule">
+            <h2 class="section-title">本局错音记录</h2>
+            <span class="section-sub mono tnum">
+              {String(session.mistakes.length).padStart(2, '0')}
+            </span>
+          </div>
           {session.mistakes.length === 0 ? (
-            <div class="feedback-box correct">本局零失误，读谱手感非常稳！</div>
+            <div class="feedback-box correct" style={{ marginTop: '10px' }}>
+              本局无错音，保持稳定读谱节奏。
+            </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div class="editorial-list">
               {session.mistakes.map((m) => (
                 <div
                   key={m.key}
                   class="row-between"
                   style={{
-                    padding: '8px 10px',
-                    borderRadius: '10px',
-                    background: 'var(--bg-subtle)',
+                    padding: '10px 2px',
+                    borderBottom: '1px solid var(--rule)',
                     fontSize: '13px',
                   }}
                 >
-                  <span style={{ fontWeight: 600 }}>{m.label}</span>
-                  <div class="row-wrap" style={{ gap: '6px' }}>
-                    <span style={{ color: 'var(--danger)', fontWeight: 600, fontSize: '12px' }}>
+                  <span style={{ fontWeight: 600, color: 'var(--ink)' }}>{m.label}</span>
+                  <div class="row-wrap" style={{ gap: '10px' }}>
+                    <span
+                      class="mono tnum"
+                      style={{ color: 'var(--err)', fontWeight: 600, fontSize: '12px' }}
+                    >
                       错 {m.count} 次
                     </span>
                     <button
                       type="button"
-                      class="pill-btn"
+                      class="ghost-btn"
+                      style={{ fontSize: '12px', minHeight: '28px', padding: '2px 0' }}
                       onClick={() => props.onOpenTheoryCard(m.theoryCardId ?? stage.theoryCardId)}
                     >
-                      看原理
+                      看原理 ›
                     </button>
                   </div>
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </section>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div class="thumb-dock" style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '6px' }}>
           {session.retryQueue.length > 0 && (
             <button
               type="button"
-              class="primary-btn"
+              class="primary-btn accent"
               data-testid="sight-retry-mistakes"
               onClick={handleStartMistakeReview}
             >
@@ -698,41 +724,82 @@ export function SightReadingPage(props: SightReadingPageProps) {
       ? [session.wrongFeedback.wrongMidi]
       : undefined;
 
+  const curNum = String(Math.min(session.questionIndex + 1, session.totalQuestions)).padStart(2, '0');
+  const totNum = String(session.totalQuestions).padStart(2, '0');
   const progressText = session.isMistakePractice
-    ? `错音 ${Math.min(session.questionIndex + 1, session.totalQuestions)}/${session.totalQuestions}`
+    ? `错音 ${curNum} / ${totNum}`
     : session.mode === '60s-sprint'
-      ? `${sprintRemainingSec}s · 对 ${session.correctCount}`
-      : `第 ${Math.min(session.questionIndex + 1, session.totalQuestions)}/${session.totalQuestions} 题`;
+      ? `${sprintRemainingSec}s · ${session.correctCount}`
+      : `${curNum} / ${totNum}`;
 
   return (
-    <div class="drill-layout" style={{ gap: '10px' }}>
-      {/* Drill Top Header */}
+    <div class="drill-layout" style={{ gap: '12px' }}>
+      {/* Minimal Editorial Drill Bar */}
       <div class="row-between">
-        <button type="button" class="pill-btn" onClick={handleBackToLauncher}>
-          ← 关卡
+        <button type="button" class="ghost-btn" onClick={handleBackToLauncher}>
+          ‹ 关卡
         </button>
-        <div class="row-wrap" style={{ gap: '6px' }}>
-          <span class="stage-badge">{stage.badge}</span>
-          <span style={{ fontSize: '13px', fontWeight: 700 }}>{stage.title}</span>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'baseline',
+            gap: '6px',
+            minWidth: 0,
+            justifyContent: 'center',
+          }}
+        >
+          <span
+            class="mono"
+            style={{
+              fontSize: '11px',
+              fontWeight: 600,
+              color: 'var(--ink-3)',
+              letterSpacing: '0.04em',
+              flexShrink: 0,
+            }}
+          >
+            {stage.badge}
+          </span>
+          <span
+            style={{
+              fontSize: '14px',
+              fontWeight: 600,
+              color: 'var(--ink)',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {stage.title}
+          </span>
         </div>
         <span
-          class={`pill-btn ${session.mode === '60s-sprint' && sprintRemainingSec <= 10 ? 'warn' : ''}`}
-          style={{ cursor: 'default' }}
+          class="mono tnum"
+          style={{
+            fontSize: '12px',
+            fontWeight: 600,
+            color:
+              session.mode === '60s-sprint' && sprintRemainingSec <= 10
+                ? 'var(--accent)'
+                : 'var(--ink-2)',
+            whiteSpace: 'nowrap',
+          }}
         >
           {progressText}
         </span>
       </div>
 
-      {/* Stage-specific toggles & streak bar */}
+      {/* Stage-specific minimal hairline controls & streak */}
       {(stage.supportsDualRowToggle || stage.id === 'INT' || session.streak >= 2) && (
-        <div class="row-between">
+        <div class="row-between" style={{ minHeight: '28px' }}>
           <div class="row-wrap" style={{ gap: '6px' }}>
             {stage.supportsDualRowToggle && (
               <button
                 type="button"
-                class={`pill-btn ${props.prefs.dualRowGrandStaff ? 'active' : ''}`}
+                class={`chip ${props.prefs.dualRowGrandStaff ? 'active' : ''}`}
                 data-testid="sight-dual-toggle"
                 aria-label="切换单排音级与双排八度键盘"
+                style={{ minHeight: '30px', padding: '3px 10px' }}
                 onClick={() =>
                   props.onUpdatePrefs({ dualRowGrandStaff: !props.prefs.dualRowGrandStaff })
                 }
@@ -744,7 +811,8 @@ export function SightReadingPage(props: SightReadingPageProps) {
               <>
                 <button
                   type="button"
-                  class={`pill-btn ${showIntAnchor ? 'active' : ''}`}
+                  class={`chip ${showIntAnchor ? 'active' : ''}`}
+                  style={{ minHeight: '30px', padding: '3px 10px' }}
                   onClick={() => setShowIntAnchor((v) => !v)}
                 >
                   {showIntAnchor ? '已标起始键' : '隐藏起始键'}
@@ -752,8 +820,9 @@ export function SightReadingPage(props: SightReadingPageProps) {
                 {q.anchorPitch && (
                   <button
                     type="button"
-                    class="pill-btn"
+                    class="chip"
                     data-testid="sight-int-play-anchor"
+                    style={{ minHeight: '30px', padding: '3px 10px' }}
                     onClick={() => {
                       audioEngine.unlock();
                       audioEngine.playNote(q.anchorPitch!.midi, { durationSec: 0.7, velocity: 0.74 });
@@ -768,13 +837,11 @@ export function SightReadingPage(props: SightReadingPageProps) {
           </div>
           {session.streak >= 2 && (
             <span
+              class="mono tnum"
               style={{
                 fontSize: '12px',
-                fontWeight: 700,
-                color: 'var(--amber)',
-                background: 'var(--amber-soft)',
-                padding: '3px 8px',
-                borderRadius: '999px',
+                fontWeight: 600,
+                color: 'var(--brass)',
               }}
             >
               连对 {session.streak}
@@ -783,8 +850,8 @@ export function SightReadingPage(props: SightReadingPageProps) {
         </div>
       )}
 
-      {/* Question Card */}
-      <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      {/* Open Archival Score Stage (full-bleed white band, zero shadow) */}
+      <div class="sheet-stage" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
         {q.staffMode === 'none' ? (
           <WarmupPrompt question={q} displayMode={props.prefs.displayMode} />
         ) : (
@@ -821,47 +888,48 @@ export function SightReadingPage(props: SightReadingPageProps) {
             />
           </>
         )}
-
-        {/* Interval name choice pills for INT (alternative to tapping target key) */}
-        {q.kind === 'interval' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '2px' }}>
-            <span style={{ fontSize: '11px', color: 'var(--ink-secondary)' }}>
-              按下方目标琴键，或直接点选音程名称：
-            </span>
-            <div class="chip-row">
-              {BEGINNER_INTERVALS.map((iv) => (
-                <button
-                  key={iv.id}
-                  type="button"
-                  class="chip"
-                  data-testid={`sight-interval-${iv.id}`}
-                  onClick={() => handleIntervalChoice(iv.id)}
-                >
-                  {iv.nameZh}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* Feedback Box */}
+      {/* Interval name choices for INT (alternative to tapping target key) */}
+      {q.kind === 'interval' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          <span style={{ fontSize: '12px', color: 'var(--ink-3)' }}>
+            按下方目标琴键，或直接选择音程名称
+          </span>
+          <div class="chip-row">
+            {BEGINNER_INTERVALS.map((iv) => (
+              <button
+                key={iv.id}
+                type="button"
+                class="chip"
+                data-testid={`sight-interval-${iv.id}`}
+                onClick={() => handleIntervalChoice(iv.id)}
+              >
+                {iv.nameZh}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Left-ruled Editorial Feedback Strip */}
       {session.phase === 'wrong-retry' && session.wrongFeedback && (
         <div class="feedback-box wrong" data-testid="sight-feedback">
           <div>{session.wrongFeedback.message}</div>
           <div class="row-between" style={{ marginTop: '2px' }}>
             <span style={{ fontSize: '12px', fontWeight: 600 }}>
-              请按下蓝标提示的正确琴键继续
+              请按下高亮提示的正确琴键继续
             </span>
             <button
               type="button"
-              class="pill-btn"
+              class="ghost-btn"
               data-testid="sight-theory-link"
+              style={{ fontSize: '12px', minHeight: '28px', padding: '2px 0', color: 'var(--err)' }}
               onClick={() =>
                 props.onOpenTheoryCard(session.wrongFeedback?.theoryCardId ?? stage.theoryCardId)
               }
             >
-              看不懂？看原理
+              看原理 ›
             </button>
           </div>
         </div>
@@ -873,8 +941,8 @@ export function SightReadingPage(props: SightReadingPageProps) {
         </div>
       )}
 
-      {/* Interactive Piano Keyboard */}
-      <div class="paper-card thumb-dock" style={{ padding: '10px 8px' }}>
+      {/* Tactile Piano Keyboard docked cleanly at bottom (zero card wrapper) */}
+      <div class="thumb-dock" style={{ paddingTop: '4px' }}>
         <PianoKeyboard
           mode={isDualRow ? 'dual-row' : 'single-octave'}
           startMidi={keyboardStartMidi}
@@ -893,18 +961,23 @@ export function SightReadingPage(props: SightReadingPageProps) {
   );
 }
 
-function StageCardButton(props: { stage: SightStageConfig; onSelect: () => void }) {
+function StageEditorialRow(props: { stage: SightStageConfig; onSelect: () => void }) {
   const { stage } = props;
   return (
     <button
       type="button"
-      class="stage-card"
+      class="editorial-row"
       data-testid={`sight-stage-${stage.id}`}
       onClick={props.onSelect}
     >
-      <span class="stage-badge">{stage.badge}</span>
-      <span class="stage-name">{stage.title}</span>
-      <span class="stage-desc">{stage.subtitle}</span>
+      <span class="editorial-idx">{stage.badge}</span>
+      <span class="editorial-row-main">
+        <span class="editorial-row-title">{stage.title}</span>
+        <span class="editorial-row-sub">{stage.subtitle}</span>
+      </span>
+      <span class="editorial-row-meta" aria-hidden="true">
+        ›
+      </span>
     </button>
   );
 }
@@ -916,16 +989,25 @@ function WarmupPrompt(props: {
   const target = props.question.pitches[0]!;
   const lbl = formatPitchLabel(target, props.displayMode);
   return (
-    <div style={{ textAlign: 'center', padding: '12px 6px' }}>
-      <div style={{ fontSize: '12px', color: 'var(--ink-secondary)', marginBottom: '6px' }}>
-        请在下方的白键上找到目标音
+    <div style={{ textAlign: 'center', padding: '18px 6px 20px' }}>
+      <div style={{ fontSize: '12px', color: 'var(--ink-3)', marginBottom: '10px' }}>
+        在下方白键上定位目标音
       </div>
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'center', gap: '10px' }}>
-        <span style={{ fontSize: '44px', fontWeight: 800, letterSpacing: '-0.02em' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'center', gap: '12px' }}>
+        <span
+          class="serif"
+          style={{
+            fontSize: '56px',
+            fontWeight: 700,
+            lineHeight: 1.05,
+            letterSpacing: '-0.02em',
+            color: 'var(--ink)',
+          }}
+        >
           {lbl.primary}
         </span>
         {lbl.secondary && (
-          <span style={{ fontSize: '22px', fontWeight: 600, color: 'var(--ink-secondary)' }}>
+          <span style={{ fontSize: '20px', fontWeight: 500, color: 'var(--ink-2)' }}>
             {lbl.secondary}
           </span>
         )}
@@ -948,10 +1030,10 @@ function QuestionSubHeader(props: {
         ? KEY_SIGNATURES[question.keySignature].nameZh
         : 'C 大调（看临时记号）';
     return (
-      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
-        <span>调号：{keyName}</span>
+      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
+        <span>调号 · {keyName}</span>
         {props.hintLevel === 'beginner' && question.promptHint && (
-          <span style={{ color: 'var(--amber)', fontWeight: 600 }}>{question.promptHint}</span>
+          <span style={{ color: 'var(--brass)', fontWeight: 600 }}>{question.promptHint}</span>
         )}
       </div>
     );
@@ -959,10 +1041,10 @@ function QuestionSubHeader(props: {
 
   if (question.kind === 'phrase') {
     return (
-      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
-        <span>跟随蓝色高亮音逐个连弹</span>
-        <span style={{ fontWeight: 700, color: 'var(--accent)' }}>
-          {props.phraseCursor} / {question.pitches.length} 音
+      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
+        <span>跟随高亮音符逐个连弹</span>
+        <span class="mono tnum" style={{ fontWeight: 600, color: 'var(--accent)' }}>
+          {props.phraseCursor} / {question.pitches.length}
         </span>
       </div>
     );
@@ -970,10 +1052,10 @@ function QuestionSubHeader(props: {
 
   if (question.kind === 'chord') {
     return (
-      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
+      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
         <span>多指同按或依次点按 3 个和弦音</span>
-        <span style={{ fontWeight: 700, color: 'var(--success)' }}>
-          已收集 {props.collectedCount} / 3 音
+        <span class="mono tnum" style={{ fontWeight: 600, color: 'var(--ok)' }}>
+          {props.collectedCount} / 3
         </span>
       </div>
     );
@@ -981,9 +1063,9 @@ function QuestionSubHeader(props: {
 
   if (question.kind === 'interval' && question.anchorPitch) {
     return (
-      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
-        <span>起始音：{question.anchorPitch.label}（{question.anchorPitch.solfegeLabel}）</span>
-        <span>看跨度找第二个音</span>
+      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
+        <span>起始音 · {question.anchorPitch.label}（{question.anchorPitch.solfegeLabel}）</span>
+        <span style={{ color: 'var(--ink-3)' }}>看跨度找第二音</span>
       </div>
     );
   }

@@ -75,6 +75,9 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
   }, []);
 
   const info = KEY_SIGNATURES[selectedKey];
+  const selectedIdx = CIRCLE_OF_FIFTHS_ORDER.indexOf(selectedKey);
+  const subdominantIdx = (selectedIdx + CIRCLE_OF_FIFTHS_ORDER.length - 1) % CIRCLE_OF_FIFTHS_ORDER.length;
+  const dominantIdx = (selectedIdx + 1) % CIRCLE_OF_FIFTHS_ORDER.length;
 
   const handleSelectKey = (keyId: KeySignatureId) => {
     clearPlayback();
@@ -143,13 +146,11 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
     info.fifths === 0 ? '0 升降' : info.fifths > 0 ? `${info.fifths} 升 (#)` : `${Math.abs(info.fifths)} 降 (b)`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      <div class="paper-card">
-        <div class="section-head">
-          <div>
-            <h3 class="section-title">五度圈交互转盘</h3>
-            <p class="section-sub">外圈为大调、内圈为关系小调，点击任意调性查看调号并试听</p>
-          </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      <section style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        <div class="section-rule">
+          <h3 class="section-title">五度圈交互转盘</h3>
+          <span class="section-sub">外圈大调 · 内圈关系小调</span>
         </div>
 
         <svg
@@ -165,19 +166,20 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
             const startDeg = centerDeg - 15;
             const endDeg = centerDeg + 15;
             const isSelected = keyId === selectedKey;
-            const isSharpSide = keyInfo.fifths > 0;
-            const isFlatSide = keyInfo.fifths < 0;
+            const isNeighbor = !isSelected && (i === subdominantIdx || i === dominantIdx);
 
             const outerFill = isSelected
-              ? '#2563EB'
-              : isSharpSide
-                ? '#FCFBF8'
-                : isFlatSide
-                  ? '#FAF6EE'
-                  : '#FEF3C7';
-            const innerFill = isSelected ? '#DBEAFE' : '#EDE9DF';
-            const outerText = isSelected ? '#FFFFFF' : '#1F242D';
-            const innerText = isSelected ? '#1E40AF' : '#5A6373';
+              ? '#C23B22'
+              : isNeighbor
+                ? '#EAE3D5'
+                : '#FAF8F4';
+            const innerFill = isSelected
+              ? '#161513'
+              : isNeighbor
+                ? '#EAE3D5'
+                : '#F1EDE5';
+            const outerText = isSelected ? '#FAF8F4' : '#161513';
+            const innerText = isSelected ? '#FAF8F4' : '#5C5953';
 
             const majorPos = polarToCartesian(CX, CY, (OUTER_R + MID_R) / 2, centerDeg);
             const minorPos = polarToCartesian(CX, CY, (MID_R + INNER_R) / 2, centerDeg);
@@ -202,20 +204,21 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
                 <path
                   d={annularWedgePath(CX, CY, MID_R, OUTER_R, startDeg, endDeg)}
                   fill={outerFill}
-                  stroke="#D6CFC2"
-                  stroke-width={isSelected ? '1.5' : '1'}
+                  stroke="#D6D0C4"
+                  stroke-width="1"
                 />
                 <path
                   d={annularWedgePath(CX, CY, INNER_R, MID_R, startDeg, endDeg)}
                   fill={innerFill}
-                  stroke="#D6CFC2"
+                  stroke="#D6D0C4"
                   stroke-width="1"
                 />
                 <text
                   x={majorPos.x}
                   y={majorPos.y + 4.5}
                   text-anchor="middle"
-                  font-size="13"
+                  font-family="var(--font-serif)"
+                  font-size="13.5"
                   font-weight="700"
                   fill={outerText}
                   pointer-events="none"
@@ -226,8 +229,9 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
                   x={minorPos.x}
                   y={minorPos.y + 3.5}
                   text-anchor="middle"
+                  font-family="var(--font-mono)"
                   font-size="9.5"
-                  font-weight="600"
+                  font-weight={isSelected ? '600' : '500'}
                   fill={innerText}
                   pointer-events="none"
                 >
@@ -237,49 +241,113 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
             );
           })}
 
-          <circle cx={CX} cy={CY} r={INNER_R - 1} fill="#FCFBF8" stroke="#D6CFC2" stroke-width="1.2" />
-          <text x={CX} y={CY - 8} text-anchor="middle" font-size="14" font-weight="700" fill="#1F242D">
+          <circle
+            cx={CX}
+            cy={CY}
+            r={INNER_R - 1}
+            fill="#FFFFFF"
+            stroke="#D6D0C4"
+            stroke-width="1"
+          />
+          <text
+            x={CX}
+            y={CY - 8}
+            text-anchor="middle"
+            font-family="var(--font-serif)"
+            font-size="14"
+            font-weight="700"
+            fill="#161513"
+          >
             {info.id} 大调
           </text>
-          <text x={CX} y={CY + 8} text-anchor="middle" font-size="10.5" font-weight="600" fill="#2563EB">
+          <text
+            x={CX}
+            y={CY + 8}
+            text-anchor="middle"
+            font-family="var(--font-mono)"
+            font-size="10"
+            font-weight="500"
+            fill="#5C5953"
+          >
             {info.relativeMinor} 小调
           </text>
-          <text x={CX} y={CY + 23} text-anchor="middle" font-size="9.5" font-weight="500" fill="#5A6373">
+          <text
+            x={CX}
+            y={CY + 23}
+            text-anchor="middle"
+            font-family="var(--font-mono)"
+            font-size="9"
+            font-weight="500"
+            fill="#969188"
+          >
             {accShort}
           </text>
         </svg>
 
         <div
           class="row-between"
-          style={{ fontSize: '11px', color: 'var(--ink-secondary)', marginTop: '6px', padding: '0 4px' }}
+          style={{
+            fontSize: '11px',
+            color: 'var(--ink-3)',
+            paddingTop: '4px',
+          }}
         >
-          <span>← 逆时针每格加 1 个降号 (b)</span>
-          <span>顺时针每格加 1 个升号 (#) →</span>
+          <span>逆时针加降号 (b)</span>
+          <span>浅底为 IV / V 邻调</span>
+          <span>顺时针加升号 (#)</span>
         </div>
-      </div>
+      </section>
 
-      <div class="paper-card" data-testid="cof-detail-card">
-        <div class="row-between" style={{ marginBottom: '6px' }}>
+      <section
+        data-testid="cof-detail-card"
+        style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
+      >
+        <div
+          class="row-between"
+          style={{
+            paddingBottom: '10px',
+            borderBottom: '1px solid var(--rule)',
+            alignItems: 'flex-end',
+          }}
+        >
           <div>
-            <h3 class="section-title">
-              {info.nameZh} / 关系小调 {info.relativeMinor}
+            <h3
+              class="serif"
+              style={{
+                margin: 0,
+                fontSize: '20px',
+                fontWeight: 700,
+                lineHeight: 1.2,
+                color: 'var(--ink)',
+              }}
+            >
+              {info.nameZh} · {info.relativeMinor}
             </h3>
-            <p class="section-sub">{formatKeyAccidentals(selectedKey)}</p>
+            <p class="section-sub" style={{ marginTop: '4px' }}>
+              {formatKeyAccidentals(selectedKey)}
+            </p>
           </div>
-          <button type="button" class="pill-btn active" onClick={handlePlayScale}>
+          <button
+            type="button"
+            class="secondary-btn"
+            style={{ minHeight: '34px', padding: '5px 12px', fontSize: '12px', flexShrink: 0 }}
+            onClick={handlePlayScale}
+          >
             听音阶
           </button>
         </div>
 
-        <StaffView
-          mode="treble"
-          keySignature={selectedKey}
-          notes={[]}
-          ariaLabel={`${info.nameZh}调号五线谱`}
-        />
+        <div class="sheet-stage">
+          <StaffView
+            mode="treble"
+            keySignature={selectedKey}
+            notes={[]}
+            ariaLabel={`${info.nameZh}调号五线谱`}
+          />
+        </div>
 
-        <div style={{ marginTop: '10px' }}>
-          <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--ink-secondary)', marginBottom: '6px' }}>
+        <div>
+          <div class="section-title" style={{ marginBottom: '8px' }}>
             本调音阶（点击单音试听）
           </div>
           <div class="chip-row">
@@ -287,7 +355,7 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
               <button
                 key={`${selectedKey}-note-${idx}`}
                 type="button"
-                class={`chip${activeNoteIdx === idx ? ' active' : ''}`}
+                class={`chip mono${activeNoteIdx === idx ? ' active' : ''}`}
                 onClick={() => handlePlayScaleNote(idx)}
               >
                 {lbl}
@@ -296,39 +364,68 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
           </div>
         </div>
 
-        <div style={{ marginTop: '12px' }}>
-          <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--ink-secondary)', marginBottom: '6px' }}>
-            常用顺阶和弦（点击立刻弹响）
+        <div>
+          <div class="section-title" style={{ marginBottom: '8px' }}>
+            常用顺阶和弦
           </div>
-          <div class="grid-2">
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+              borderTop: '1px solid var(--rule)',
+              borderLeft: '1px solid var(--rule)',
+            }}
+          >
             {info.diatonicChords.map((chord, idx) => {
               const isPlaying = activeChordIdx === idx;
               return (
                 <button
                   key={`${selectedKey}-chord-${chord.numeral}`}
                   type="button"
-                  class="stage-card"
                   data-testid={`cof-chord-${chord.numeral}`}
-                  style={
-                    isPlaying
-                      ? { borderColor: 'var(--accent)', background: 'var(--accent-soft)' }
-                      : undefined
-                  }
+                  style={{
+                    textAlign: 'left',
+                    padding: '12px 14px',
+                    borderRight: '1px solid var(--rule)',
+                    borderBottom: '1px solid var(--rule)',
+                    background: isPlaying ? 'var(--accent-tint)' : 'var(--bg-surface)',
+                    transition: 'background 0.12s',
+                  }}
                   onClick={() => handlePlayChord(idx)}
                 >
-                  <div class="row-between" style={{ width: '100%' }}>
-                    <span class="stage-badge">{chord.numeral} 级</span>
-                    <span style={{ fontSize: '11px', color: 'var(--ink-secondary)' }}>
+                  <div class="row-between">
+                    <span
+                      class="mono"
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        letterSpacing: '0.04em',
+                        color: isPlaying ? 'var(--accent)' : 'var(--ink-3)',
+                      }}
+                    >
+                      {chord.numeral}
+                    </span>
+                    <span style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
                       {chord.quality === 'major' ? '大三和弦' : '小三和弦'}
                     </span>
                   </div>
-                  <div class="stage-name">{chord.symbol}</div>
+                  <div
+                    class="serif"
+                    style={{
+                      fontSize: '19px',
+                      fontWeight: 700,
+                      color: isPlaying ? 'var(--accent)' : 'var(--ink)',
+                      marginTop: '4px',
+                    }}
+                  >
+                    {chord.symbol}
+                  </div>
                 </button>
               );
             })}
           </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 }

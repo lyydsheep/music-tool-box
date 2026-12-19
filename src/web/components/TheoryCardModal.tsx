@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { TheoryDemoAction, getTheoryCardById } from '../../core/catalog/theoryCards';
+import { THEORY_CARDS, TheoryDemoAction, getTheoryCardById } from '../../core/catalog/theoryCards';
 import { KeyRect } from '../../core/engraving/keyboardLayout';
 import { explainWhiteKeyLandmark } from '../../core/music/pitch';
 import { audioEngine } from '../../adapters/audio';
@@ -51,6 +51,9 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
   }, [card, props.onClose]);
 
   if (!card) return null;
+
+  const cardIndex = THEORY_CARDS.findIndex((c) => c.id === card.id);
+  const lessonNumber = `${String(Math.max(0, cardIndex) + 1).padStart(2, '0')} / ${String(THEORY_CARDS.length).padStart(2, '0')}`;
 
   const runDemoAction = (action: TheoryDemoAction) => {
     clearTimers();
@@ -108,7 +111,7 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
     setActiveActionId(null);
     if (key.isBlack) {
       const rel = key.pitch.accidental < 0 ? '比右侧白键低半音' : '比左侧白键高半音';
-      setLiveHint(`你弹的是黑键 ${key.pitch.name}（${key.pitch.solfegeLabel}），${rel}。`);
+      setLiveHint(`黑键 ${key.pitch.name}（${key.pitch.solfegeLabel}），${rel}。`);
     } else {
       setLiveHint(`${key.pitch.name}（${key.pitch.solfegeLabel}）：${explainWhiteKeyLandmark(key.pitch)}`);
     }
@@ -130,37 +133,68 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
       }}
     >
       <div class="modal-sheet">
-        <div class="row-between">
+        <div
+          class="row-between"
+          style={{
+            alignItems: 'flex-start',
+            paddingBottom: '12px',
+            borderBottom: '1px solid var(--rule)',
+          }}
+        >
           <div>
-            <span class="stage-badge">{card.badge}</span>
-            <h3 class="section-title" style={{ marginTop: '6px', fontSize: '17px' }}>
+            <div
+              class="mono tnum"
+              style={{ fontSize: '11px', letterSpacing: '0.1em', color: 'var(--ink-3)' }}
+            >
+              {lessonNumber}
+            </div>
+            <h3
+              class="serif"
+              style={{
+                margin: '4px 0 0',
+                fontSize: '20px',
+                fontWeight: 700,
+                lineHeight: 1.25,
+                color: 'var(--ink)',
+              }}
+            >
               {card.title}
             </h3>
           </div>
           <button
             type="button"
-            class="pill-btn"
             aria-label="关闭弹窗"
             onClick={handleClose}
+            style={{
+              width: '36px',
+              height: '36px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: '22px',
+              lineHeight: 1,
+              color: 'var(--ink-2)',
+              flexShrink: 0,
+            }}
           >
-            ✕
+            ×
           </button>
         </div>
 
-        <p style={{ margin: 0, fontSize: '13.5px', lineHeight: 1.6, color: 'var(--ink-primary)' }}>
+        <p style={{ margin: 0, fontSize: '13.5px', lineHeight: 1.65, color: 'var(--ink)' }}>
           {card.summary}
         </p>
 
         <ul
           style={{
             margin: 0,
-            paddingLeft: '18px',
+            paddingLeft: '16px',
             display: 'flex',
             flexDirection: 'column',
-            gap: '4px',
+            gap: '5px',
             fontSize: '12.5px',
-            lineHeight: 1.5,
-            color: 'var(--ink-secondary)',
+            lineHeight: 1.55,
+            color: 'var(--ink-2)',
           }}
         >
           {card.keyPoints.map((pt, idx) => (
@@ -169,14 +203,7 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
         </ul>
 
         {card.staffPreview && (
-          <div
-            style={{
-              background: 'var(--bg-page)',
-              borderRadius: 'var(--radius-md)',
-              padding: '8px 6px',
-              border: '1px solid var(--border-soft)',
-            }}
-          >
+          <div class="sheet-stage" style={{ padding: '12px 18px' }}>
             <StaffView
               mode={card.staffPreview.mode}
               timeSignature={card.staffPreview.timeSignature}
@@ -198,10 +225,11 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
-              gap: '4px',
+              borderTop: '1px solid var(--rule)',
+              borderBottom: '1px solid var(--rule)',
             }}
           >
-            {card.solfegeRows.map((row) => {
+            {card.solfegeRows.map((row, idx) => {
               const active = highlightMidis.includes(row.midi);
               return (
                 <button
@@ -216,23 +244,38 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
                     setLiveHint(`${row.letter} = ${row.solfege}（简谱 ${row.jianpu}），位于${row.tip}。`);
                   }}
                   style={{
-                    border: active ? '1.5px solid var(--accent)' : '1px solid var(--border-soft)',
-                    background: active ? 'var(--accent-soft)' : 'var(--bg-page)',
-                    borderRadius: '10px',
-                    padding: '6px 2px',
+                    borderLeft: idx > 0 ? '1px solid var(--rule)' : 'none',
+                    borderBottom: active ? '2px solid var(--accent)' : '2px solid transparent',
+                    background: active ? 'var(--accent-tint)' : 'var(--bg-surface)',
+                    padding: '8px 2px 6px',
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
                     gap: '2px',
                   }}
                 >
-                  <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--ink-primary)' }}>
+                  <span
+                    class="serif"
+                    style={{
+                      fontSize: '15px',
+                      fontWeight: 700,
+                      color: active ? 'var(--accent)' : 'var(--ink)',
+                    }}
+                  >
                     {row.letter}
                   </span>
-                  <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--accent)' }}>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      color: active ? 'var(--accent)' : 'var(--ink-2)',
+                    }}
+                  >
                     {row.solfege}
                   </span>
-                  <span style={{ fontSize: '10px', color: 'var(--ink-muted)' }}>{row.jianpu}</span>
+                  <span class="mono tnum" style={{ fontSize: '10px', color: 'var(--ink-3)' }}>
+                    {row.jianpu}
+                  </span>
                 </button>
               );
             })}
@@ -260,19 +303,25 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
           );
         })()}
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-          <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--ink-secondary)' }}>
-            点击听听声音演示
-          </div>
-          <div class="row-wrap">
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px',
+            paddingTop: '12px',
+            borderTop: '1px solid var(--rule)',
+          }}
+        >
+          <div class="section-title">声音示范</div>
+          <div class="chip-row">
             {card.demoActions.map((action) => (
               <button
                 key={action.id}
                 type="button"
-                class={`pill-btn${activeActionId === action.id ? ' active' : ''}`}
+                class={`chip${activeActionId === action.id ? ' active' : ''}`}
                 onClick={() => runDemoAction(action)}
               >
-                ▶ {action.label}
+                {action.label}
               </button>
             ))}
           </div>
@@ -280,15 +329,17 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
 
         {liveHint && <div class="feedback-box info">{liveHint}</div>}
 
-        <button
-          type="button"
-          class="primary-btn"
-          data-testid="theory-modal-close"
-          style={{ width: '100%' }}
-          onClick={handleClose}
-        >
-          知道了，返回练习
-        </button>
+        <div style={{ paddingTop: '4px' }}>
+          <button
+            type="button"
+            class="primary-btn"
+            data-testid="theory-modal-close"
+            style={{ width: '100%' }}
+            onClick={handleClose}
+          >
+            返回练习
+          </button>
+        </div>
       </div>
     </div>
   );

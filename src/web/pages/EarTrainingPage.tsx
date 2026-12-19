@@ -1,3 +1,4 @@
+import { Fragment } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { audioEngine } from '../../adapters/audio';
 import { triggerHaptic } from '../../adapters/haptics';
@@ -115,6 +116,88 @@ function recordEarResult(
   };
 }
 
+function directionLabelZh(answer: DirectionAnswer): string {
+  if (answer === 'higher') return '更高';
+  if (answer === 'lower') return '更低';
+  return '相同';
+}
+
+function SpeakerPlayIcon({ playing }: { playing: boolean }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+      {playing && <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />}
+    </svg>
+  );
+}
+
+function DirectionGlyph({ dir }: { dir: DirectionAnswer }) {
+  if (dir === 'higher') {
+    return (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <line x1="7" y1="17" x2="17" y2="7" />
+        <polyline points="8 7 17 7 17 16" />
+      </svg>
+    );
+  }
+  if (dir === 'lower') {
+    return (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <line x1="7" y1="7" x2="17" y2="17" />
+        <polyline points="17 8 17 17 8 17" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <line x1="5" y1="9.5" x2="19" y2="9.5" />
+      <line x1="5" y1="14.5" x2="19" y2="14.5" />
+    </svg>
+  );
+}
+
 export function EarTrainingPage(props: EarTrainingPageProps) {
   const { prefs, onUpdatePrefs } = props;
 
@@ -141,7 +224,6 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
   // Melody echo state
   const [melodyStep, setMelodyStep] = useState(0);
   const [melodyCompleted, setMelodyCompleted] = useState(false);
-  const [_melodyHadError, setMelodyHadError] = useState(false);
   const [melodyFeedback, setMelodyFeedback] = useState<{
     kind: 'info' | 'correct' | 'wrong';
     text: string;
@@ -252,7 +334,6 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     setQualReveal(null);
     setMelodyStep(0);
     setMelodyCompleted(false);
-    setMelodyHadError(false);
     setMelodyFeedback(null);
     setMelodyWrongMidi(null);
     setMelodyFlashCorrectMidi(null);
@@ -390,7 +471,8 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     const ms = melodyStateRef.current;
     if (question.kind !== 'melody' || ms.completed) return;
 
-    const stepResult = evaluateMelodyStep(question, ms.step, midi);
+    const currentIdx = ms.step;
+    const stepResult = evaluateMelodyStep(question, currentIdx, midi);
     clearFlashTimer();
 
     if (stepResult.correct) {
@@ -399,7 +481,11 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
       setMelodyWrongMidi(null);
       setMelodyFlashCorrectMidi(midi);
       setMelodyStep(stepResult.nextIndex);
-      setMelodyFeedback({ kind: 'correct', text: stepResult.hintZh });
+
+      const feedbackText = stepResult.completed
+        ? `正确 · ${question.notes.map((n) => `${n.label}(${n.solfege})`).join(' → ')}`
+        : `第 ${currentIdx + 1} 音 ${stepResult.expectedPitch.label}(${stepResult.expectedPitch.solfege}) 正确，请弹第 ${stepResult.nextIndex + 1} 音`;
+      setMelodyFeedback({ kind: 'correct', text: feedbackText });
 
       flashTimerRef.current = window.setTimeout(() => {
         setMelodyFlashCorrectMidi(null);
@@ -416,11 +502,19 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     } else {
       triggerHaptic('error');
       ms.hadError = true;
-      setMelodyHadError(true);
       setMelodyWrongMidi(midi);
       setMelodyFlashCorrectMidi(null);
       triggerDotsShake();
-      setMelodyFeedback({ kind: 'wrong', text: stepResult.hintZh });
+
+      let wrongText: string;
+      if (currentIdx === 0) {
+        wrongText = `起点音为 ${question.startNote.name}(${question.startNote.solfege})，已在琴键上高亮标出`;
+      } else if (midi < stepResult.expectedPitch.midi) {
+        wrongText = '偏低，往右找更高的白键';
+      } else {
+        wrongText = '偏高，往左找更低的白键';
+      }
+      setMelodyFeedback({ kind: 'wrong', text: wrongText });
 
       flashTimerRef.current = window.setTimeout(() => {
         setMelodyWrongMidi(null);
@@ -472,170 +566,236 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
 
   const activeMeta = EAR_MODES.find((m) => m.id === mode) ?? EAR_MODES[0]!;
   const isLastQuestion = session.questionIndex + 1 >= session.totalQuestions;
+  const currentNum = String(
+    Math.min(session.questionIndex + 1, session.totalQuestions),
+  ).padStart(2, '0');
+  const totalNum = String(session.totalQuestions).padStart(2, '0');
 
   const renderDirectionDrill = (q: DirectionQuestion) => {
     const firstLbl = formatPitchLabel(q.first, prefs.displayMode);
     const secondLbl = formatPitchLabel(q.second, prefs.displayMode);
     const isSame = q.first.midi === q.second.midi;
+    const absDelta = Math.abs(q.semitoneDelta);
     const fingerLabels: Record<number, string> = isSame
       ? { [q.first.midi]: '同' }
       : { [q.first.midi]: '1', [q.second.midi]: '2' };
 
+    const directionDetail =
+      q.expected === 'same'
+        ? `两音均为 ${q.first.name}(${q.first.solfegeLabel})，音高相同`
+        : `${q.first.name}(${q.first.solfegeLabel}) → ${q.second.name}(${q.second.solfegeLabel})，${
+            q.expected === 'higher' ? '上行' : '下行'
+          } ${absDelta} 个半音`;
+
     return (
-      <>
-        <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div class="row-between">
-            <span class="section-sub">难度跨度</span>
-            <div class="chip-row">
-              {DIRECTION_DIFFICULTIES.map((spec) => (
-                <button
-                  key={spec.id}
-                  type="button"
-                  data-testid={`ear-diff-${spec.id}`}
-                  class={`chip ${difficulty === spec.id ? 'active' : ''}`}
-                  onClick={() => handleDifficultySelect(spec.id)}
-                >
-                  {spec.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div
-            style={{
-              background: 'var(--bg-subtle)',
-              borderRadius: 'var(--radius-md)',
-              padding: '14px 12px',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: '10px',
-            }}
-          >
-            <div class="row-wrap" style={{ justifyContent: 'center', gap: '12px' }}>
-              {[0, 1].map((idx) => {
-                const isPlayingThis = playingStep === idx;
-                const revealedPitch = idx === 0 ? q.first : q.second;
-                const revealedLbl = idx === 0 ? firstLbl : secondLbl;
-                return (
-                  <div
-                    key={idx}
-                    style={{
-                      minWidth: '92px',
-                      padding: '8px 12px',
-                      borderRadius: '12px',
-                      border: `1.5px solid ${
-                        isPlayingThis
-                          ? 'var(--accent)'
-                          : dirReveal
-                            ? idx === 0
-                              ? '#2563EB'
-                              : '#15803D'
-                            : 'var(--border-soft)'
-                      }`,
-                      background: isPlayingThis ? 'var(--accent-soft)' : 'var(--bg-card)',
-                      textAlign: 'center',
-                      transition: 'transform 0.12s, background 0.12s',
-                      transform: isPlayingThis ? 'scale(1.04)' : 'scale(1)',
-                    }}
-                  >
-                    <div style={{ fontSize: '11px', color: 'var(--ink-secondary)' }}>
-                      第 {idx + 1} 音
-                    </div>
-                    <div style={{ fontSize: '16px', fontWeight: 700, marginTop: '2px' }}>
-                      {dirReveal
-                        ? `${revealedPitch.name} (${revealedLbl.secondary ?? revealedPitch.solfege})`
-                        : isPlayingThis
-                          ? '发声中…'
-                          : '？'}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              data-testid="ear-play-btn"
-              class="primary-btn"
-              style={{ width: '100%', maxWidth: '240px' }}
-              onClick={() => playQuestionAudio(q)}
-            >
-              {hasPlayed ? '重听题目' : '播放题目'}
-            </button>
-          </div>
-
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-              gap: '8px',
-            }}
-          >
-            {(
-              [
-                { id: 'higher', label: '更高', sub: '第二个音更高 ↑' },
-                { id: 'same', label: '相同', sub: '两个音一样 =' },
-                { id: 'lower', label: '更低', sub: '第二个音更低 ↓' },
-              ] as const
-            ).map((opt) => {
-              const isChosen = dirReveal?.chosen === opt.id;
-              const isExpected = dirReveal?.evalResult.expected === opt.id;
-              let borderColor = 'var(--border-soft)';
-              let background = 'var(--bg-card)';
-              let color = 'var(--ink-primary)';
-              if (dirReveal) {
-                if (isExpected) {
-                  borderColor = '#15803D';
-                  background = 'var(--success-soft)';
-                  color = '#166534';
-                } else if (isChosen) {
-                  borderColor = '#DC2626';
-                  background = 'var(--danger-soft)';
-                  color = '#991B1B';
-                }
-              }
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  data-testid={`ear-ans-${opt.id}`}
-                  disabled={dirReveal !== null}
-                  onClick={() => handleDirectionAnswer(opt.id)}
-                  style={{
-                    border: `1.5px solid ${borderColor}`,
-                    background,
-                    color,
-                    borderRadius: 'var(--radius-md)',
-                    padding: '14px 6px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '4px',
-                    fontWeight: 700,
-                    fontSize: '16px',
-                    opacity: dirReveal && !isExpected && !isChosen ? 0.65 : 1,
-                  }}
-                >
-                  <span>{opt.label}</span>
-                  <span style={{ fontSize: '11px', fontWeight: 500, opacity: 0.8 }}>
-                    {opt.sub}
-                  </span>
-                </button>
-              );
-            })}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div class="row-between">
+          <span style={{ fontSize: '12px', color: 'var(--ink-3)', fontWeight: 500 }}>跨度</span>
+          <div class="chip-row">
+            {DIRECTION_DIFFICULTIES.map((spec) => (
+              <button
+                key={spec.id}
+                type="button"
+                data-testid={`ear-diff-${spec.id}`}
+                class={`chip ${difficulty === spec.id ? 'active' : ''}`}
+                onClick={() => handleDifficultySelect(spec.id)}
+              >
+                {spec.label}
+              </button>
+            ))}
           </div>
         </div>
 
+        <div
+          class="sheet-stage"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '16px',
+            paddingTop: '20px',
+            paddingBottom: '20px',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '14px',
+              width: '100%',
+            }}
+          >
+            {[0, 1].map((idx) => {
+              const isPlayingThis = playingStep === idx;
+              const revealedPitch = idx === 0 ? q.first : q.second;
+              const revealedLbl = idx === 0 ? firstLbl : secondLbl;
+              const slotBorder = isPlayingThis
+                ? 'var(--accent)'
+                : dirReveal
+                  ? idx === 0
+                    ? 'var(--accent)'
+                    : 'var(--ok)'
+                  : 'var(--rule-strong)';
+              const slotBg = isPlayingThis ? 'var(--accent-tint)' : 'var(--bg-surface)';
+
+              return (
+                <Fragment key={idx}>
+                  {idx === 1 && (
+                    <span
+                      style={{
+                        fontSize: '14px',
+                        color: 'var(--ink-3)',
+                        fontFamily: 'var(--font-mono)',
+                      }}
+                      aria-hidden="true"
+                    >
+                      →
+                    </span>
+                  )}
+                  <div
+                    style={{
+                      minWidth: '108px',
+                      padding: '10px 14px',
+                      borderRadius: '6px',
+                      border: `1.5px solid ${slotBorder}`,
+                      background: slotBg,
+                      textAlign: 'center',
+                      transition: 'border-color 0.12s, background 0.12s',
+                    }}
+                  >
+                    <div
+                      class="mono"
+                      style={{
+                        fontSize: '10px',
+                        letterSpacing: '0.08em',
+                        color: isPlayingThis ? 'var(--accent)' : 'var(--ink-3)',
+                      }}
+                    >
+                      NOTE 0{idx + 1}
+                    </div>
+                    <div
+                      class="serif"
+                      style={{
+                        fontSize: '18px',
+                        fontWeight: 700,
+                        marginTop: '3px',
+                        color: isPlayingThis
+                          ? 'var(--accent)'
+                          : dirReveal
+                            ? 'var(--ink)'
+                            : 'var(--ink-3)',
+                      }}
+                    >
+                      {dirReveal
+                        ? `${revealedPitch.name} (${revealedLbl.secondary ?? revealedPitch.solfege})`
+                        : isPlayingThis
+                          ? '发声'
+                          : '—'}
+                    </div>
+                  </div>
+                </Fragment>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            data-testid="ear-play-btn"
+            class="primary-btn"
+            style={{
+              width: '100%',
+              maxWidth: '220px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
+            }}
+            onClick={() => playQuestionAudio(q)}
+          >
+            <SpeakerPlayIcon playing={playingStep !== null} />
+            <span>
+              {playingStep !== null ? '播放中' : hasPlayed ? '重听题目' : '播放题目'}
+            </span>
+          </button>
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+            gap: '8px',
+          }}
+        >
+          {(
+            [
+              { id: 'higher', label: '更高', sub: '第二音上行' },
+              { id: 'same', label: '相同', sub: '两音等高' },
+              { id: 'lower', label: '更低', sub: '第二音下行' },
+            ] as const
+          ).map((opt) => {
+            const isChosen = dirReveal?.chosen === opt.id;
+            const isExpected = dirReveal?.evalResult.expected === opt.id;
+            let borderColor = 'var(--rule-strong)';
+            let background = 'var(--bg-surface)';
+            let color = 'var(--ink)';
+            if (dirReveal) {
+              if (isExpected) {
+                borderColor = 'var(--ok)';
+                background = 'var(--ok-tint)';
+                color = 'var(--ok)';
+              } else if (isChosen) {
+                borderColor = 'var(--err)';
+                background = 'var(--err-tint)';
+                color = 'var(--err)';
+              }
+            }
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`ear-ans-${opt.id}`}
+                disabled={dirReveal !== null}
+                onClick={() => handleDirectionAnswer(opt.id)}
+                style={{
+                  border: `${dirReveal && (isExpected || isChosen) ? '1.5px' : '1px'} solid ${borderColor}`,
+                  background,
+                  color,
+                  borderRadius: '6px',
+                  minHeight: '64px',
+                  padding: '10px 6px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '4px',
+                  opacity: dirReveal && !isExpected && !isChosen ? 0.45 : 1,
+                  transition: 'border-color 0.12s, background 0.12s, color 0.12s',
+                }}
+              >
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <DirectionGlyph dir={opt.id} />
+                  <span style={{ fontSize: '15px', fontWeight: 700 }}>{opt.label}</span>
+                </div>
+                <span style={{ fontSize: '11px', fontWeight: 500, opacity: 0.72 }}>{opt.sub}</span>
+              </button>
+            );
+          })}
+        </div>
+
         {dirReveal && (
-          <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div class={`feedback-box ${dirReveal.evalResult.correct ? 'correct' : 'wrong'}`}>
-              <strong>{dirReveal.evalResult.correct ? '回答正确' : '再听一次对照'}</strong>
-              <span>{dirReveal.evalResult.explanationZh}</span>
+              <strong>
+                {dirReveal.evalResult.correct
+                  ? '判断正确'
+                  : `正确答案 · ${directionLabelZh(q.expected)}`}
+              </strong>
+              <span>{directionDetail}</span>
             </div>
 
-            <div style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
-              琴键对照（蓝=第 1 音，绿=第 2 音；点按琴键可自由对比音高）：
+            <div style={{ fontSize: '12px', color: 'var(--ink-3)' }}>
+              琴键对照（高亮为第 1 音，绿为第 2 音，可点按对比音高）
             </div>
 
             <PianoKeyboard
@@ -654,7 +814,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
               }}
             />
 
-            <div class="row-between">
+            <div class="row-between" style={{ paddingTop: '4px' }}>
               <button
                 type="button"
                 class="secondary-btn"
@@ -673,7 +833,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
             </div>
           </div>
         )}
-      </>
+      </div>
     );
   };
 
@@ -687,154 +847,173 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
       fingerLabels[q.pitches[1].midi] = '上';
     }
 
+    const expectedMeta = q.choices.find((c) => c.id === q.expected) ?? q.choices[0]!;
+    const noteNames = q.pitches.map((p) => `${p.name}(${p.solfegeLabel})`).join(' · ');
+    const styleLabel = playbackStyle === 'block' ? '柱式' : '琶音';
+
     return (
-      <>
-        <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div class="row-between" style={{ flexWrap: 'wrap' }}>
-            <div class="segmented" role="tablist" aria-label="听辨子项">
-              <button
-                type="button"
-                data-testid="ear-track-chord-color"
-                class={qualityTrack === 'chord-color' ? 'active' : ''}
-                onClick={() => handleQualityTrackSelect('chord-color')}
-              >
-                和弦色彩
-              </button>
-              <button
-                type="button"
-                data-testid="ear-track-interval-ear"
-                class={qualityTrack === 'interval-ear' ? 'active' : ''}
-                onClick={() => handleQualityTrackSelect('interval-ear')}
-              >
-                基础音程
-              </button>
-            </div>
-
-            <div class="segmented" role="group" aria-label="弹奏方式">
-              <button
-                type="button"
-                data-testid="ear-style-block"
-                class={playbackStyle === 'block' ? 'active' : ''}
-                onClick={() => handlePlaybackStyleSelect('block')}
-              >
-                柱式同时
-              </button>
-              <button
-                type="button"
-                data-testid="ear-style-arpeggio"
-                class={playbackStyle === 'arpeggio' ? 'active' : ''}
-                onClick={() => handlePlaybackStyleSelect('arpeggio')}
-              >
-                分解琶音
-              </button>
-            </div>
-          </div>
-
-          <div
-            style={{
-              background: 'var(--bg-subtle)',
-              borderRadius: 'var(--radius-md)',
-              padding: '14px 12px',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: '8px',
-            }}
-          >
-            <div style={{ fontSize: '13px', color: 'var(--ink-secondary)', textAlign: 'center' }}>
-              {q.subTrack === 'chord-color'
-                ? '听整体色彩：明亮开朗（大三）还是柔和忧伤（小三）？'
-                : '听两个音的宽窄距离：纯八度、纯五度、大三度还是大二度？'}
-            </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div
+          class="row-between"
+          style={{ flexWrap: 'wrap', borderBottom: '1px solid var(--rule)', paddingBottom: '6px' }}
+        >
+          <div class="segmented" role="tablist" aria-label="听辨子项">
             <button
               type="button"
-              data-testid="ear-play-btn"
-              class="primary-btn"
-              style={{ width: '100%', maxWidth: '240px' }}
-              onClick={() => playQuestionAudio(q)}
+              data-testid="ear-track-chord-color"
+              class={qualityTrack === 'chord-color' ? 'active' : ''}
+              onClick={() => handleQualityTrackSelect('chord-color')}
             >
-              {playingStep !== null
-                ? '正在播放…'
-                : hasPlayed
-                  ? `重听（${playbackStyle === 'block' ? '柱式' : '琶音'}）`
-                  : `播放题目（${playbackStyle === 'block' ? '柱式' : '琶音'}）`}
+              和弦色彩
+            </button>
+            <button
+              type="button"
+              data-testid="ear-track-interval-ear"
+              class={qualityTrack === 'interval-ear' ? 'active' : ''}
+              onClick={() => handleQualityTrackSelect('interval-ear')}
+            >
+              基础音程
             </button>
           </div>
 
-          <div
-            class={q.choices.length === 2 ? undefined : 'grid-2'}
-            style={
-              q.choices.length === 2
-                ? { display: 'flex', flexDirection: 'column', gap: '8px' }
-                : undefined
-            }
-          >
-            {q.choices.map((choice) => {
-              const isChosen = qualReveal?.chosen === choice.id;
-              const isExpected = qualReveal?.evalResult.expected === choice.id;
-              let borderColor = 'var(--border-soft)';
-              let background = 'var(--bg-card)';
-              let color = 'var(--ink-primary)';
-              if (qualReveal) {
-                if (isExpected) {
-                  borderColor = '#15803D';
-                  background = 'var(--success-soft)';
-                  color = '#166534';
-                } else if (isChosen) {
-                  borderColor = '#DC2626';
-                  background = 'var(--danger-soft)';
-                  color = '#991B1B';
-                }
-              }
-
-              return (
-                <button
-                  key={choice.id}
-                  type="button"
-                  data-testid={`ear-choice-${choice.id}`}
-                  disabled={qualReveal !== null}
-                  onClick={() => handleQualityAnswer(choice.id)}
-                  style={{
-                    textAlign: 'left',
-                    border: `1.5px solid ${borderColor}`,
-                    background,
-                    color,
-                    borderRadius: 'var(--radius-md)',
-                    padding: '12px 14px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '4px',
-                    opacity: qualReveal && !isExpected && !isChosen ? 0.65 : 1,
-                  }}
-                >
-                  <span style={{ fontSize: '15px', fontWeight: 700 }}>{choice.title}</span>
-                  <span style={{ fontSize: '12px', opacity: 0.8, lineHeight: 1.35 }}>
-                    {choice.moodZh}
-                  </span>
-                </button>
-              );
-            })}
+          <div class="segmented" role="group" aria-label="弹奏方式">
+            <button
+              type="button"
+              data-testid="ear-style-block"
+              class={playbackStyle === 'block' ? 'active' : ''}
+              onClick={() => handlePlaybackStyleSelect('block')}
+            >
+              柱式同时
+            </button>
+            <button
+              type="button"
+              data-testid="ear-style-arpeggio"
+              class={playbackStyle === 'arpeggio' ? 'active' : ''}
+              onClick={() => handlePlaybackStyleSelect('arpeggio')}
+            >
+              分解琶音
+            </button>
           </div>
         </div>
 
+        <div
+          class="sheet-stage"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '12px',
+            paddingTop: '20px',
+            paddingBottom: '20px',
+          }}
+        >
+          <div style={{ fontSize: '13px', color: 'var(--ink-2)', textAlign: 'center' }}>
+            {q.subTrack === 'chord-color'
+              ? '听辨三和弦色彩：大三和弦（明亮）或小三和弦（柔和）'
+              : '听辨两音距离：纯八度、纯五度、大三度或大二度'}
+          </div>
+          <button
+            type="button"
+            data-testid="ear-play-btn"
+            class="primary-btn"
+            style={{
+              width: '100%',
+              maxWidth: '220px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
+            }}
+            onClick={() => playQuestionAudio(q)}
+          >
+            <SpeakerPlayIcon playing={playingStep !== null} />
+            <span>
+              {playingStep !== null
+                ? '播放中'
+                : hasPlayed
+                  ? `重听 · ${styleLabel}`
+                  : `播放 · ${styleLabel}`}
+            </span>
+          </button>
+        </div>
+
+        <div
+          class={q.choices.length === 2 ? undefined : 'grid-2'}
+          style={
+            q.choices.length === 2
+              ? { display: 'flex', flexDirection: 'column', gap: '8px' }
+              : undefined
+          }
+        >
+          {q.choices.map((choice) => {
+            const isChosen = qualReveal?.chosen === choice.id;
+            const isExpected = qualReveal?.evalResult.expected === choice.id;
+            let borderColor = 'var(--rule-strong)';
+            let background = 'var(--bg-surface)';
+            let color = 'var(--ink)';
+            if (qualReveal) {
+              if (isExpected) {
+                borderColor = 'var(--ok)';
+                background = 'var(--ok-tint)';
+                color = 'var(--ok)';
+              } else if (isChosen) {
+                borderColor = 'var(--err)';
+                background = 'var(--err-tint)';
+                color = 'var(--err)';
+              }
+            }
+
+            return (
+              <button
+                key={choice.id}
+                type="button"
+                data-testid={`ear-choice-${choice.id}`}
+                disabled={qualReveal !== null}
+                onClick={() => handleQualityAnswer(choice.id)}
+                style={{
+                  textAlign: 'left',
+                  border: `${qualReveal && (isExpected || isChosen) ? '1.5px' : '1px'} solid ${borderColor}`,
+                  background,
+                  color,
+                  borderRadius: '6px',
+                  minHeight: '48px',
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                  opacity: qualReveal && !isExpected && !isChosen ? 0.45 : 1,
+                  transition: 'border-color 0.12s, background 0.12s, color 0.12s',
+                }}
+              >
+                <span style={{ fontSize: '14px', fontWeight: 700 }}>{choice.title}</span>
+                <span style={{ fontSize: '12px', opacity: 0.72, lineHeight: 1.4 }}>
+                  {choice.moodZh}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         {qualReveal && (
-          <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div class={`feedback-box ${qualReveal.evalResult.correct ? 'correct' : 'wrong'}`}>
-              <strong>{qualReveal.evalResult.correct ? '分辨准确' : '答案揭晓'}</strong>
-              <span>{qualReveal.evalResult.explanationZh}</span>
+              <strong>
+                {qualReveal.evalResult.correct
+                  ? `正确 · ${expectedMeta.shortLabel}`
+                  : `正确答案 · ${expectedMeta.shortLabel}`}
+              </strong>
+              <span>
+                组成音 {noteNames} · {expectedMeta.moodZh}
+              </span>
             </div>
 
-            <div class="row-between">
-              <span style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
-                组成音位置（蓝=根音，绿=上方音）：
+            <div class="row-between" style={{ flexWrap: 'wrap', gap: '6px' }}>
+              <span style={{ fontSize: '12px', color: 'var(--ink-3)' }}>
+                组成音位置（高亮为根音，绿为上方音）
               </span>
-              <div class="chip-row">
-                {q.pitches.map((p) => (
-                  <span key={p.midi} class="stage-badge">
-                    {p.name} · {p.solfegeLabel}
-                  </span>
-                ))}
-              </div>
+              <span class="mono" style={{ fontSize: '11px', color: 'var(--ink-2)' }}>
+                {q.pitches.map((p) => `${p.name}/${p.solfegeLabel}`).join(' · ')}
+              </span>
             </div>
 
             <PianoKeyboard
@@ -853,7 +1032,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
               }}
             />
 
-            <div class="row-between">
+            <div class="row-between" style={{ paddingTop: '4px' }}>
               <button
                 type="button"
                 class="secondary-btn"
@@ -872,7 +1051,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
             </div>
           </div>
         )}
-      </>
+      </div>
     );
   };
 
@@ -892,106 +1071,152 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
 
     return (
       <div class="drill-layout">
-        <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div class="row-between">
-            <span class="stage-badge" data-testid="ear-melody-start-badge">
-              起点提示：{q.startNote.name}（{startLbl.secondary ?? q.startNote.solfege}）
-            </span>
-            <button
-              type="button"
-              data-testid="ear-play-btn"
-              class="primary-btn"
-              style={{ padding: '7px 14px', fontSize: '13px' }}
-              onClick={() => playQuestionAudio(q)}
-            >
-              {playingStep !== null ? '播放中…' : hasPlayed ? '重听旋律' : '播放旋律'}
-            </button>
-          </div>
-
+        <div class="row-between">
           <div
-            data-testid="ear-melody-dots"
-            class={isShaking ? 'ear-shake' : undefined}
+            data-testid="ear-melody-start-badge"
             style={{
-              display: 'flex',
-              justifyContent: 'center',
+              display: 'inline-flex',
               alignItems: 'center',
-              gap: '12px',
-              padding: '10px 6px',
-              background: 'var(--bg-subtle)',
-              borderRadius: 'var(--radius-md)',
+              gap: '7px',
+              fontSize: '13px',
+              color: 'var(--ink)',
             }}
           >
-            {q.notes.map((pitch, idx) => {
-              const done = idx < melodyStep || melodyCompleted;
-              const isCurrent = !melodyCompleted && idx === melodyStep;
-              const isSounding = playingStep === idx;
-              const lbl = formatPitchLabel(pitch, prefs.displayMode);
-
-              return (
-                <div
-                  key={`${q.id}-dot-${idx}`}
-                  data-testid={`ear-melody-dot-${idx}`}
-                  data-status={done ? 'done' : isCurrent ? 'current' : 'pending'}
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '4px',
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '38px',
-                      height: '38px',
-                      borderRadius: '50%',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontWeight: 700,
-                      fontSize: '13px',
-                      border: `2px solid ${
-                        done
-                          ? '#15803D'
-                          : isSounding || isCurrent
-                            ? 'var(--accent)'
-                            : 'var(--border-soft)'
-                      }`,
-                      background: done
-                        ? 'var(--success-soft)'
-                        : isSounding
-                          ? 'var(--accent-soft)'
-                          : 'var(--bg-card)',
-                      color: done ? '#166534' : isCurrent ? 'var(--accent)' : 'var(--ink-muted)',
-                      transform: isSounding ? 'scale(1.1)' : 'scale(1)',
-                      transition: 'transform 0.12s, background 0.12s',
-                    }}
-                  >
-                    {done ? pitch.label : idx === 0 ? pitch.label : idx + 1}
-                  </div>
-                  <span style={{ fontSize: '11px', color: 'var(--ink-secondary)' }}>
-                    {done ? (lbl.secondary ?? pitch.solfege) : idx === 0 ? '起点' : `第${idx + 1}音`}
-                  </span>
-                </div>
-              );
-            })}
+            <span
+              style={{
+                width: '7px',
+                height: '7px',
+                borderRadius: '50%',
+                background: 'var(--accent)',
+                display: 'inline-block',
+                flexShrink: 0,
+              }}
+              aria-hidden="true"
+            />
+            <span style={{ color: 'var(--ink-3)', fontSize: '12px' }}>起点</span>
+            <strong class="mono" style={{ fontSize: '13px', fontWeight: 700 }}>
+              {q.startNote.name} ({startLbl.secondary ?? q.startNote.solfege})
+            </strong>
           </div>
 
-          {melodyFeedback && (
-            <div class={`feedback-box ${melodyFeedback.kind}`}>
-              <span>{melodyFeedback.text}</span>
-            </div>
-          )}
+          <button
+            type="button"
+            data-testid="ear-play-btn"
+            class="primary-btn"
+            style={{
+              minHeight: '38px',
+              padding: '7px 14px',
+              fontSize: '13px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '7px',
+            }}
+            onClick={() => playQuestionAudio(q)}
+          >
+            <SpeakerPlayIcon playing={playingStep !== null} />
+            <span>
+              {playingStep !== null ? '播放中' : hasPlayed ? '重听旋律' : '播放旋律'}
+            </span>
+          </button>
         </div>
+
+        <div
+          data-testid="ear-melody-dots"
+          class={isShaking ? 'ear-shake' : undefined}
+          style={{
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+            gap: '16px',
+            padding: '14px 4px',
+            borderTop: '1px solid var(--rule)',
+            borderBottom: '1px solid var(--rule)',
+          }}
+        >
+          {q.notes.map((pitch, idx) => {
+            const done = idx < melodyStep || melodyCompleted;
+            const isCurrent = !melodyCompleted && idx === melodyStep;
+            const isSounding = playingStep === idx;
+            const lbl = formatPitchLabel(pitch, prefs.displayMode);
+
+            const circleBorder = done
+              ? 'var(--ok)'
+              : isSounding || isCurrent
+                ? 'var(--accent)'
+                : 'var(--rule-strong)';
+            const circleBg = done
+              ? 'var(--ok-tint)'
+              : isSounding
+                ? 'var(--accent-tint)'
+                : 'var(--bg-surface)';
+            const circleColor = done
+              ? 'var(--ok)'
+              : isSounding || isCurrent
+                ? 'var(--accent)'
+                : 'var(--ink-3)';
+
+            return (
+              <div
+                key={`${q.id}-dot-${idx}`}
+                data-testid={`ear-melody-dot-${idx}`}
+                data-status={done ? 'done' : isCurrent ? 'current' : 'pending'}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: '5px',
+                }}
+              >
+                <div
+                  class="mono tnum"
+                  style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '50%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontWeight: 700,
+                    fontSize: '13px',
+                    border: `1.5px solid ${circleBorder}`,
+                    background: circleBg,
+                    color: circleColor,
+                    transform: isSounding ? 'scale(1.08)' : 'scale(1)',
+                    transition: 'transform 0.12s, background 0.12s, border-color 0.12s',
+                  }}
+                >
+                  {done ? pitch.label : idx === 0 ? pitch.label : idx + 1}
+                </div>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    color: done || isCurrent ? 'var(--ink-2)' : 'var(--ink-3)',
+                  }}
+                >
+                  {done ? (lbl.secondary ?? pitch.solfege) : idx === 0 ? '起点' : `第 ${idx + 1} 音`}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {melodyFeedback && (
+          <div class={`feedback-box ${melodyFeedback.kind}`}>
+            <span>{melodyFeedback.text}</span>
+          </div>
+        )}
 
         {melodyCompleted && (
           <div
-            class="paper-card"
+            class="sheet-stage"
             data-testid="ear-melody-staff"
-            style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
           >
-            <div class="section-head" style={{ marginBottom: 0 }}>
-              <h3 class="section-title">听觉 → 五线谱对照</h3>
-              <span class="section-sub">高音谱号 · C4–G4</span>
+            <div class="section-rule">
+              <h3 class="section-title">五线谱对照</h3>
+              <span class="mono" style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
+                高音谱号 · C4–G4
+              </span>
             </div>
 
             <StaffView
@@ -1030,11 +1255,11 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
           </div>
         )}
 
-        <div class="paper-card thumb-dock" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-          <div style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
+        <div class="thumb-dock" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ fontSize: '12px', color: 'var(--ink-3)' }}>
             {melodyCompleted
-              ? '旋律已完整弹出！可以继续点按琴键试弹：'
-              : '在下方 C 大调五指范围（C4–G4）逐个弹出你听到的旋律：'}
+              ? '旋律已完成，可继续点按琴键试弹'
+              : '在 C4–G4 五指范围逐音弹出，起点键已高亮标出'}
           </div>
           <PianoKeyboard
             startMidi={60}
@@ -1057,7 +1282,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     <div class="drill-layout">
       {prefs.muted && (
         <div class="banner-warn" data-testid="ear-mute-banner" role="alert">
-          <span>当前处于静音通勤模式，听觉训练建议戴耳机并开启声音</span>
+          <span>当前处于静音模式，听觉训练需开启声音</span>
           <button
             type="button"
             class="pill-btn warn"
@@ -1068,65 +1293,83 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
               onUpdatePrefs({ muted: false });
             }}
           >
-            立即开启声音
+            开启声音
           </button>
         </div>
       )}
 
-      <div class="paper-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <div class="section-head" style={{ marginBottom: 0 }}>
-          <div>
-            <h2 class="section-title">听觉训练 · {activeMeta.title}</h2>
-            <p class="section-sub">{activeMeta.subtitle}</p>
-          </div>
+      <header class="page-masthead">
+        <div>
+          <div class="page-kicker">EAR TRAINING</div>
+          <h1 class="page-title">听觉训练</h1>
         </div>
-
-        <div
-          class="segmented"
-          style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)' }}
-          role="tablist"
-          aria-label="听觉训练模式"
-        >
-          {EAR_MODES.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              data-testid={`ear-sub-${item.id}`}
-              class={mode === item.id ? 'active' : ''}
-              onClick={() => handleModeSelect(item.id)}
+        {!session.finished ? (
+          <div style={{ textAlign: 'right', flexShrink: 0 }}>
+            <div
+              class="mono tnum"
+              style={{
+                fontSize: '15px',
+                fontWeight: 600,
+                color: 'var(--ink)',
+                letterSpacing: '0.04em',
+                lineHeight: 1.2,
+              }}
             >
-              {item.shortTitle}
-            </button>
-          ))}
-        </div>
-
-        {!session.finished && (
-          <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
-            <span>
-              {session.isMistakePractice ? '错题巩固 ' : '本轮进度 '}
-              <strong>
-                {Math.min(session.questionIndex + 1, session.totalQuestions)} / {session.totalQuestions}
-              </strong>
-            </span>
-            <div class="row-wrap" style={{ gap: '6px' }}>
-              <span class="pill-btn">正确率 {accuracyPct}%</span>
-              <span class={`pill-btn ${session.streak >= 3 ? 'active' : ''}`}>
-                连击 {session.streak}
-              </span>
+              {currentNum} / {totalNum}
+            </div>
+            <div
+              class="mono tnum"
+              style={{
+                fontSize: '11px',
+                color: 'var(--ink-3)',
+                marginTop: '3px',
+              }}
+            >
+              {session.isMistakePractice ? '错题 · ' : ''}
+              {accuracyPct}%
+              {session.streak > 0 ? ` · 连对 ${session.streak}` : ''}
             </div>
           </div>
+        ) : (
+          <span
+            class="mono"
+            style={{
+              fontSize: '11px',
+              color: 'var(--ink-3)',
+              letterSpacing: '0.08em',
+            }}
+          >
+            COMPLETE
+          </span>
         )}
+      </header>
+
+      <div class="underline-tabs" role="tablist" aria-label="听觉训练模式">
+        {EAR_MODES.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={mode === item.id}
+            data-testid={`ear-sub-${item.id}`}
+            class={`underline-tab ${mode === item.id ? 'active' : ''}`}
+            onClick={() => handleModeSelect(item.id)}
+          >
+            {item.shortTitle}
+          </button>
+        ))}
       </div>
 
       {session.finished ? (
         <div
-          class="paper-card"
           data-testid="ear-summary-card"
-          style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+          style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
         >
-          <div class="section-head" style={{ marginBottom: 0 }}>
-            <h3 class="section-title">本轮听觉训练完成</h3>
-            <span class="stage-badge">{activeMeta.title}</span>
+          <div class="section-rule">
+            <h2 class="section-title">本轮总结</h2>
+            <span class="mono" style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
+              {activeMeta.title}
+            </span>
           </div>
 
           <div class="stat-grid">
@@ -1148,21 +1391,24 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
 
           {session.mistakes.length > 0 ? (
             <div class="feedback-box info">
-              <strong>本轮易混点：</strong>
+              <strong>本轮易混记录</strong>
               {session.mistakes.map((m) => (
-                <span key={m.key}>
-                  • {m.label}（错 {m.count} 次）
-                </span>
+                <div key={m.key} class="row-between" style={{ fontSize: '13px' }}>
+                  <span>{m.label}</span>
+                  <span class="mono tnum" style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
+                    错 {m.count} 次
+                  </span>
+                </div>
               ))}
             </div>
           ) : (
             <div class="feedback-box correct">
-              <strong>全对通关！</strong>
-              <span>你的耳朵越来越敏锐了，可以试着提高难度或切换到下一个听觉练习。</span>
+              <strong>本轮全部答对</strong>
+              <span>可提高难度跨度，或切换至下一项听觉练习。</span>
             </div>
           )}
 
-          <div class="row-between">
+          <div class="row-between" style={{ paddingTop: '4px' }}>
             {session.retryQueue.length > 0 && (
               <button
                 type="button"
@@ -1188,17 +1434,6 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
           {question.kind === 'direction' && renderDirectionDrill(question)}
           {question.kind === 'quality' && renderQualityDrill(question)}
           {question.kind === 'melody' && renderMelodyDrill(question)}
-
-          <div
-            style={{
-              fontSize: '12px',
-              color: 'var(--ink-secondary)',
-              padding: '0 4px',
-              lineHeight: 1.45,
-            }}
-          >
-            小贴士：{activeMeta.tipZh}
-          </div>
         </>
       )}
     </div>
