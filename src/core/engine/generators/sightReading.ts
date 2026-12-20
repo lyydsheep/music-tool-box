@@ -40,9 +40,11 @@ export type SightQuestionKind =
 export interface SightStageConfig {
   id: SightStageId;
   group: SightStageGroup;
+  tier: 'starter' | 'advanced';
   badge: string;
   title: string;
   subtitle: string;
+  payoff: string;
   kind: SightQuestionKind;
   staffMode: 'none' | 'treble' | 'bass' | 'grand';
   keyboardStartMidi: number;
@@ -99,9 +101,11 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'L0',
     group: 'basic',
+    tier: 'starter',
     badge: 'L0',
     title: '琴键定位热身',
     subtitle: '不看五线谱，借 2/3 黑键组秒找 C4-C5 白键',
+    payoff: '3 秒盲找 C–B 任意白键',
     kind: 'keyboard-warmup',
     staffMode: 'none',
     keyboardStartMidi: 60,
@@ -118,9 +122,11 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'L1',
     group: 'basic',
+    tier: 'starter',
     badge: 'L1',
     title: '锚点三音',
     subtitle: '记住 C4、G4、F3 三个地标，看谱不再从头数',
+    payoff: '靠 3 个地标不再逐线数谱',
     kind: 'single-note',
     staffMode: 'grand',
     keyboardStartMidi: 60,
@@ -137,9 +143,11 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'L2',
     group: 'basic',
+    tier: 'starter',
     badge: 'L2',
     title: '右手五指位',
     subtitle: '高音谱表 C4 到 G4，建立右手手型与谱位对应',
+    payoff: '右手五指位看谱直接落键',
     kind: 'single-note',
     staffMode: 'treble',
     keyboardStartMidi: 60,
@@ -154,9 +162,11 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'L3',
     group: 'basic',
+    tier: 'starter',
     badge: 'L3',
     title: '高音谱表全白键',
     subtitle: '高音谱表 C4 到 C5 完整八度白键识谱',
+    payoff: '读通整组高音区主旋律谱',
     kind: 'single-note',
     staffMode: 'treble',
     keyboardStartMidi: 60,
@@ -171,9 +181,11 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'L4',
     group: 'basic',
+    tier: 'starter',
     badge: 'L4',
     title: '左手五指位',
     subtitle: '低音谱表 F3 到 C4，以第四线 F3 为锚点',
+    payoff: '左手低音区不再一团雾水',
     kind: 'single-note',
     staffMode: 'bass',
     keyboardStartMidi: 48,
@@ -188,9 +200,11 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'L5',
     group: 'basic',
+    tier: 'advanced',
     badge: 'L5',
     title: '低音谱表全白键',
     subtitle: '低音谱表 C3 到 C4 完整八度白键识谱',
+    payoff: '完整读懂左手低音伴奏音域',
     kind: 'single-note',
     staffMode: 'bass',
     keyboardStartMidi: 48,
@@ -205,9 +219,11 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'L6',
     group: 'basic',
+    tier: 'advanced',
     badge: 'L6',
     title: '大谱表双手混合',
     subtitle: '高/低音谱表随机切换，支持单排音级或双排精确八度',
+    payoff: '双手大谱表自由切换不迷路',
     kind: 'single-note',
     staffMode: 'grand',
     keyboardStartMidi: 60,
@@ -223,9 +239,11 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'L7',
     group: 'basic',
+    tier: 'advanced',
     badge: 'L7',
     title: '升降号与调号入门',
     subtitle: '高/低音谱表临时 #/b/♮ 与 G、F、D、Bb 调号识读',
+    payoff: '看懂升降号与常见调号黑键',
     kind: 'single-note',
     staffMode: 'treble',
     keyboardStartMidi: 60,
@@ -240,14 +258,16 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'INT',
     group: 'advanced',
+    tier: 'advanced',
     badge: 'INT',
     title: '音程与跨度速读',
     subtitle: '看两音间距离（二/三/四/五/八度），按目标键或选音程名',
+    payoff: '靠音程跨度提速视奏翻倍',
     kind: 'interval',
     staffMode: 'treble',
     keyboardStartMidi: 60,
     keyboardWhiteKeyCount: 8,
-    theoryCardId: 'clefs-anchors',
+    theoryCardId: 'steps-intervals',
     introTitle: '看相对距离比逐个念音更快',
     introBullets: [
       '相邻线到间是二度；线到线/间到间是三度；五指自然张开是五度。',
@@ -257,9 +277,11 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'PHR',
     group: 'advanced',
+    tier: 'advanced',
     badge: 'PHR',
     title: '短乐句连弹视奏',
     subtitle: '4-6 音级进短句，跟随蓝色光标逐音连弹（等待模式）',
+    payoff: '像读句子一样连贯弹出短旋律',
     kind: 'phrase',
     staffMode: 'treble',
     keyboardStartMidi: 60,
@@ -274,14 +296,16 @@ export const SIGHT_STAGES: readonly SightStageConfig[] = [
   {
     id: 'CHD',
     group: 'advanced',
+    tier: 'advanced',
     badge: 'CHD',
     title: '基础三和弦图形快认',
     subtitle: 'C、F、G、Am、Dm、Em 柱式三和弦，支持多指同按或依次收集 3 音',
+    payoff: '一眼认出柱式伴奏三和弦',
     kind: 'chord',
     staffMode: 'treble',
     keyboardStartMidi: 60,
     keyboardWhiteKeyCount: 10,
-    theoryCardId: 'names-solfege',
+    theoryCardId: 'triads-basics',
     introTitle: '一眼认出“叠罗汉”三和弦',
     introBullets: [
       '原位三和弦在谱上呈现整齐的“线-线-线”或“间-间-间”形状。',

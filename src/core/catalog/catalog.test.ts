@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { THEORY_CARDS, getTheoryCardById } from './theoryCards';
+import { THEORY_CARDS, THEORY_STAGE_GROUPS, getTheoryCardById } from './theoryCards';
 import {
   BEGINNER_CHORDS,
   BEGINNER_SCALES,
@@ -10,21 +10,39 @@ import {
 import { MUSIC_SYMBOLS, SYMBOL_CATEGORY_LABELS } from './symbols';
 
 describe('Theory Cards catalog', () => {
-  it('exports the exact 6 beginner theory card IDs in order', () => {
+  it('exports the exact 9 beginner-to-advanced theory card IDs in pedagogical order', () => {
     expect(THEORY_CARDS.map((c) => c.id)).toEqual([
       'keyboard-groups',
       'clefs-anchors',
       'names-solfege',
-      'accidentals',
       'rhythm-values',
       'time-dynamics',
+      'accidentals',
+      'steps-intervals',
+      'major-minor-mood',
+      'triads-basics',
     ]);
+    expect(THEORY_STAGE_GROUPS.map((g) => g.id)).toEqual(['sight', 'rhythm', 'ear']);
   });
 
-  it('provides concise Chinese summary, key points, and playable demo actions on every card', () => {
+  it('provides payoff, brief, micro-interaction prompts, bridges, and playable demos on every card', () => {
+    const validStageGroups = new Set(['sight', 'rhythm', 'ear']);
+    const validTiers = new Set(['starter', 'advanced']);
+    const validBridgeTabs = new Set(['sight', 'rhythm', 'ear', 'theory']);
+
     for (const card of THEORY_CARDS) {
       expect(getTheoryCardById(card.id)).toBe(card);
       expect(card.title.length).toBeGreaterThan(2);
+      expect(validStageGroups.has(card.stageGroup)).toBe(true);
+      expect(validTiers.has(card.tier)).toBe(true);
+      expect(card.payoff.length).toBeGreaterThan(3);
+      expect(card.payoff.length).toBeLessThanOrEqual(14);
+      expect(card.brief.length).toBeGreaterThanOrEqual(40);
+      expect(card.brief.length).toBeLessThanOrEqual(60);
+      expect(card.tryPrompt.length).toBeGreaterThan(5);
+      expect(card.trySuccessText.length).toBeGreaterThan(4);
+      expect(validBridgeTabs.has(card.bridge.tab)).toBe(true);
+      expect(card.bridge.ctaLabel.length).toBeGreaterThan(2);
       expect(card.summary.length).toBeGreaterThan(20);
       expect(card.keyPoints.length).toBeGreaterThanOrEqual(2);
       expect(card.demoActions.length).toBeGreaterThanOrEqual(2);
@@ -33,6 +51,28 @@ describe('Theory Cards catalog', () => {
       }
     }
     expect(getTheoryCardById('non-existent')).toBeUndefined();
+  });
+
+  it('keeps beginner copy accurate and Lesson 9 pop progression inside C4-C5 keybed', () => {
+    const l1 = getTheoryCardById('keyboard-groups')!;
+    expect(l1.bridge.ctaLabel).toBe('趁热练找键 →');
+
+    const l3 = getTheoryCardById('names-solfege')!;
+    expect(l3.keyPoints.some((pt) => pt.includes('音名+唱名'))).toBe(true);
+    expect(l3.keyPoints.some((pt) => pt.includes('双显'))).toBe(false);
+
+    const l7 = getTheoryCardById('steps-intervals')!;
+    expect(l7.keyPoints.some((pt) => pt.includes('小三度') && pt.includes('纯四度'))).toBe(true);
+
+    const l9 = getTheoryCardById('triads-basics')!;
+    expect(l9.tryPrompt).toContain('任一键');
+    const pop4 = l9.demoActions.find((a) => a.id === 'triad-pop-4')!;
+    for (const step of pop4.steps) {
+      for (const midi of step.midis) {
+        expect(midi).toBeGreaterThanOrEqual(60);
+        expect(midi).toBeLessThanOrEqual(72);
+      }
+    }
   });
 });
 

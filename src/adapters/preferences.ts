@@ -7,6 +7,7 @@ export interface UserPreferences {
   dualRowGrandStaff: boolean;
   audioOffsetMs: number;
   seenIntroIds: string[];
+  completedLessonIds: string[];
 }
 
 const STORAGE_KEY = 'music_tool_box_prefs_v1';
@@ -18,6 +19,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   dualRowGrandStaff: false,
   audioOffsetMs: 0,
   seenIntroIds: [],
+  completedLessonIds: [],
 };
 
 export function loadPreferences(): UserPreferences {
@@ -46,6 +48,9 @@ export function loadPreferences(): UserPreferences {
           : 0,
       seenIntroIds: Array.isArray(parsed.seenIntroIds)
         ? parsed.seenIntroIds.filter((s): s is string => typeof s === 'string')
+        : [],
+      completedLessonIds: Array.isArray(parsed.completedLessonIds)
+        ? parsed.completedLessonIds.filter((s): s is string => typeof s === 'string')
         : [],
     };
   } catch {

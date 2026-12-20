@@ -807,3 +807,32 @@ export function IntervalDistanceViz(props: IntervalDistanceVizProps) {
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// e) PixelProgressBar — crisp 7px-tall 1-bit segmented progress bar
+// ---------------------------------------------------------------------------
+
+export interface PixelProgressBarProps {
+  current: number;
+  total: number;
+  ariaLabel?: string;
+}
+
+export function PixelProgressBar(props: PixelProgressBarProps) {
+  const total = Math.max(1, Math.round(props.total));
+  const current = Math.max(0, Math.min(total, Math.round(props.current)));
+  return (
+    <div
+      class="lcd-xp-bar"
+      role="progressbar"
+      aria-label={props.ariaLabel ?? `进度 ${current} / ${total}`}
+      aria-valuenow={current}
+      aria-valuemin={0}
+      aria-valuemax={total}
+    >
+      {Array.from({ length: total }).map((_, idx) => (
+        <span key={idx} class={`lcd-xp-cell ${idx < current ? 'filled' : ''}`} />
+      ))}
+    </div>
+  );
+}

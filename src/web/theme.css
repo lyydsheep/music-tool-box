@@ -46,6 +46,7 @@
   --ok: var(--lcd-ink);
   --err: var(--braun-orange);
   --brass: var(--lcd-ink);
+  --lower-deck-h: 184px;
 }
 
 *,
@@ -101,7 +102,7 @@ button {
   }
 }
 
-/* Permanent CNC Brushed Aluminum Chassis */
+/* Permanent CNC Brushed Aluminum Chassis — Pixel-Budgeted Ergonomic Stack */
 .pk-chassis {
   width: 100%;
   max-width: 420px;
@@ -109,8 +110,8 @@ button {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 14px calc(16px + env(safe-area-inset-bottom, 0px));
+  gap: 8px;
+  padding: 8px 10px calc(12px + env(safe-area-inset-bottom, 0px));
   border-radius: 26px;
   background:
     repeating-linear-gradient(
@@ -138,56 +139,15 @@ button {
   }
 }
 
-/* Top cartridge-slot recessed chamfer */
-.pk-cart-seam {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 120px;
-  height: 3px;
-  border-radius: 0 0 3px 3px;
-  background: linear-gradient(180deg, #6e747c 0%, #9ea4ac 100%);
-  opacity: 0.45;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
-  pointer-events: none;
-}
-
-/* Exposed CNC corner screws */
-.pk-screw {
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #eef0f2, #8c929a);
-  box-shadow:
-    inset 0 1px 1.5px rgba(0, 0, 0, 0.45),
-    0 0.5px 0 rgba(255, 255, 255, 0.75);
-  pointer-events: none;
-}
-
-.pk-screw::after {
-  content: '';
-  position: absolute;
-  top: 3.5px;
-  left: 1.5px;
-  right: 1.5px;
-  height: 1px;
-  background: rgba(30, 33, 38, 0.55);
-  transform: rotate(-32deg);
-}
-
-.pk-screw.tl { top: 8px; left: 8px; }
-.pk-screw.tr { top: 8px; right: 8px; }
-.pk-screw.bl { bottom: 8px; left: 8px; }
-.pk-screw.br { bottom: 8px; right: 8px; }
-
-/* Zone 1: Nameplate, Braun speaker dots & 4 Cartridge Mode Keys */
-.pk-header {
+/* Zone 1A: Utility Header (Brand + Context Guide + Explicit Sound Toggle) */
+.pk-util-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 10px 0;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 2px;
+  flex-shrink: 0;
 }
 
 .pk-brand {
@@ -200,14 +160,16 @@ button {
   letter-spacing: 0.1em;
   color: var(--silkscreen);
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
+  white-space: nowrap;
 }
 
 .pk-power-led {
-  width: 6px;
-  height: 6px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   background: var(--led-green);
   box-shadow: 0 0 6px rgba(34, 197, 94, 0.75);
+  flex-shrink: 0;
 }
 
 .pk-power-led.muted {
@@ -215,33 +177,70 @@ button {
   box-shadow: 0 0 6px rgba(232, 82, 34, 0.65);
 }
 
-.pk-speaker {
-  display: grid;
-  grid-template-columns: repeat(7, 3.5px);
-  gap: 3px;
+.pk-util-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.pk-speaker span {
-  width: 3.5px;
-  height: 3.5px;
-  border-radius: 50%;
-  background: #2b2f35;
-  box-shadow: 0 0.7px 0 rgba(255, 255, 255, 0.65);
+.pk-util-btn {
+  position: relative;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #e5e8eb 0%, #cfd4d8 100%);
+  color: #25282d;
+  border: 1px solid #969da4;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 1.5px 0 #8f969e;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  transition: transform 0.06s, box-shadow 0.06s, background 0.1s;
 }
 
+/* Invisible hit-area expansion to comfortably reach ≥44px touch target */
+.pk-util-btn::before {
+  content: '';
+  position: absolute;
+  inset: -4px -2px;
+}
+
+.pk-util-btn:active {
+  transform: translateY(1.5px);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.pk-util-btn.muted {
+  background: linear-gradient(180deg, #32363d 0%, #23262b 100%);
+  color: #f9fafb;
+  border-color: #141619;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 1.5px 0 #121417;
+}
+
+/* Zone 1B: 4 Cartridge Mode Keys — strictly min-height: 44px on ALL viewports */
 .pk-cartridge-rail {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .pk-cart-key {
   position: relative;
-  height: 38px;
+  min-height: 44px;
+  height: 44px;
   border-radius: 7px;
   background: linear-gradient(180deg, #32363d 0%, #23262b 100%);
   color: #cfd4dc;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.04em;
   border: 1px solid #16181c;
@@ -273,27 +272,28 @@ button {
 .pk-cart-key.active::after {
   content: '';
   position: absolute;
-  bottom: 4px;
-  width: 22px;
+  bottom: 5px;
+  width: 24px;
   height: 2.5px;
   border-radius: 2px;
   background: var(--braun-orange);
   box-shadow: 0 0 6px rgba(232, 82, 34, 0.75);
 }
 
-/* Zone 2: Stepped Dark Bezel Well + 1-Bit Reflective Sharp Memory LCD */
+/* Zone 2: Slim Dark Bezel Well + 1-Bit Reflective Sharp Memory LCD + Embedded 3.5px LED Lip */
 .pk-screen-well {
   flex: 1;
+  min-height: 0;
   background: linear-gradient(180deg, #24272d 0%, #191b1f 100%);
-  border-radius: 13px;
-  padding: 8px 9px 10px;
+  border-radius: 12px;
+  padding: 6px 6px 5px;
   border: 1px solid #101215;
   box-shadow:
     inset 0 2px 6px rgba(0, 0, 0, 0.65),
     0 1px 0 rgba(255, 255, 255, 0.65);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .pk-bezel-bar {
@@ -310,7 +310,7 @@ button {
 .pk-lcd {
   position: relative;
   flex: 1;
-  min-height: 256px;
+  min-height: 220px;
   border-radius: 6px;
   background:
     radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.16), transparent 72%),
@@ -320,31 +320,87 @@ button {
   box-shadow:
     inset 0 2px 5px rgba(24, 26, 23, 0.24),
     inset 0 -1px 0 rgba(255, 255, 255, 0.22);
-  padding: 8px 10px;
+  padding: 8px 9px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   overflow: hidden;
   text-shadow: 1px 1px 0 var(--lcd-ghost);
+}
+
+/* 3.5px embedded 5-segment milestone LED lip inside bottom of ScreenWell */
+.pk-led-lip {
+  height: 3.5px;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+  padding: 0 3px;
+  flex-shrink: 0;
+}
+
+.pk-led-seg {
+  height: 3.5px;
+  border-radius: 2px;
+  background: #2f333a;
+  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.7);
+  transition: background 0.12s, box-shadow 0.12s, opacity 0.12s;
+}
+
+.pk-led-lip.dim .pk-led-seg {
+  opacity: 0.35;
+}
+
+.pk-led-seg.lit {
+  background: var(--braun-orange);
+  box-shadow: 0 0 6px rgba(232, 82, 34, 0.85);
+}
+
+.pk-led-seg.sweep {
+  background: var(--braun-orange);
+  box-shadow: 0 0 10px rgba(232, 82, 34, 0.95);
+  animation: pkLedSweep 420ms ease-out;
+}
+
+@keyframes pkLedSweep {
+  0% { opacity: 0.35; transform: scaleX(0.85); }
+  50% { opacity: 1; transform: scaleX(1.04); }
+  100% { opacity: 1; transform: scaleX(1); }
 }
 
 .pk-lcd-shutter {
   position: absolute;
   inset: 0;
-  background: var(--lcd-ink);
-  z-index: 25;
+  background: rgba(24, 26, 23, 0.14);
   pointer-events: none;
-  animation: pkShutter 150ms steps(4) forwards;
+  z-index: 25;
+  animation: pkLcdRefresh 95ms ease-out forwards;
 }
 
-@keyframes pkShutter {
-  0% { transform: scaleY(0); transform-origin: top; opacity: 1; }
-  45% { transform: scaleY(1); transform-origin: top; opacity: 1; }
-  55% { transform: scaleY(1); transform-origin: bottom; opacity: 1; }
-  100% { transform: scaleY(0); transform-origin: bottom; opacity: 0; }
+@keyframes pkLcdRefresh {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
-/* 1-Bit LCD inner typography & micro-controls */
+@media (prefers-reduced-motion: reduce) {
+  .pk-lcd-shutter { display: none; }
+}
+
+.lcd-flash-win {
+  position: absolute;
+  inset: 0;
+  background: var(--lcd-ink);
+  z-index: 22;
+  pointer-events: none;
+  animation: lcdWinFlash 160ms steps(2) forwards;
+}
+
+@keyframes lcdWinFlash {
+  0% { opacity: 0.24; }
+  50% { opacity: 0.1; }
+  100% { opacity: 0; }
+}
+
+/* 1-Bit LCD inner typography & ergonomic micro-controls */
 .lcd-statusbar {
   display: flex;
   align-items: center;
@@ -371,18 +427,19 @@ button {
   white-space: nowrap;
 }
 
+/* Ergonomic floor: ≥36px touch height for interactive LCD buttons */
 .lcd-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 26px;
-  padding: 2px 7px;
+  min-height: 36px;
+  padding: 4px 10px;
   border: 1.5px solid var(--lcd-ink);
   border-radius: 3px;
   background: transparent;
   color: var(--lcd-ink);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -395,6 +452,199 @@ button {
 
 .lcd-btn:active {
   opacity: 0.72;
+}
+
+/* 2-segment switcher inside LCD (e.g. 入门课 | 工具箱) */
+.lcd-seg-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1.5px solid var(--lcd-ink);
+  border-radius: 3px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.lcd-seg-2 button {
+  min-height: 36px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--lcd-ink);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.lcd-seg-2 button + button {
+  border-left: 1.5px solid var(--lcd-ink);
+}
+
+.lcd-seg-2 button.active {
+  background: var(--lcd-ink);
+  color: var(--lcd-bg);
+  text-shadow: none;
+}
+
+/* 7px-tall crisp 1-bit segmented progress bar */
+.lcd-xp-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 7px;
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.lcd-xp-cell {
+  flex: 1;
+  height: 100%;
+  border: 1px solid var(--lcd-ink);
+  border-radius: 1px;
+  background: transparent;
+}
+
+.lcd-xp-cell.filled {
+  background: var(--lcd-ink);
+}
+
+/* 1-bit micro-interaction prompt box (solid inverted on micro-win) */
+.lcd-quest-box {
+  border: 1.5px solid var(--lcd-ink);
+  border-radius: 3px;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--lcd-ink);
+  background: transparent;
+}
+
+.lcd-quest-box.done {
+  background: var(--lcd-ink);
+  color: var(--lcd-bg);
+  text-shadow: none;
+}
+
+/* Subtle inline real-piano payoff line (no heavy warning banner box) */
+.lcd-payoff {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--lcd-mid);
+  line-height: 1.3;
+  text-shadow: none;
+}
+
+/* Collapsible dashed bar inside LCD */
+.lcd-fold-bar {
+  min-height: 38px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1.5px dashed var(--lcd-ink);
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--lcd-ink);
+  background: transparent;
+  text-align: left;
+}
+
+.lcd-fold-bar:active {
+  background: rgba(24, 26, 23, 0.08);
+}
+
+/* In-LCD Picker / Preference Overlay Sheet */
+.lcd-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: var(--lcd-bg);
+  padding: 8px 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.lcd-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1.5px solid var(--lcd-ink);
+  padding-bottom: 6px;
+  flex-shrink: 0;
+}
+
+.lcd-sheet > .row-between:first-child {
+  border-bottom: 1.5px solid var(--lcd-ink);
+  padding-bottom: 6px;
+}
+
+.lcd-sheet > div[style*="overflow-y"],
+.pk-lcd > div[style*="overflow-y"] {
+  padding-bottom: 10px !important;
+}
+
+.lcd-sheet-row {
+  min-height: 44px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1.5px solid var(--lcd-ink);
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--lcd-ink);
+  background: transparent;
+  text-align: left;
+  flex-shrink: 0;
+}
+
+.lcd-sheet-row.active {
+  background: var(--lcd-ink);
+  color: var(--lcd-bg);
+  text-shadow: none;
+}
+
+.lcd-sheet-row:active {
+  opacity: 0.78;
+}
+
+/* Inline 1-bit rescue CTA inside LCD */
+.lcd-rescue-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1.5px solid var(--lcd-ink);
+  border-radius: 3px;
+  background: var(--lcd-ink);
+  color: var(--lcd-bg);
+  font-size: 11.5px;
+  font-weight: 800;
+  text-shadow: none;
+  white-space: nowrap;
+}
+
+.lcd-rescue-btn:active {
+  opacity: 0.78;
 }
 
 .lcd-footer {
@@ -453,7 +703,147 @@ button {
   display: none;
 }
 
-/* Zone 3: Braun ET66 Tactile Function Strip (NO rotary knobs!) */
+/* Zone 3: Ergonomic Tactile ActionBar & Metronome BpmStepper */
+.pk-action-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pk-action-btn {
+  flex: 1;
+  min-height: 48px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: transform 0.06s, box-shadow 0.06s, opacity 0.1s;
+}
+
+.pk-action-btn.primary {
+  background: linear-gradient(180deg, #f25f30 0%, var(--braun-orange) 100%);
+  color: #ffffff;
+  border: 1px solid var(--braun-orange-edge);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 3px 0 var(--braun-orange-edge),
+    0 4px 8px rgba(181, 58, 20, 0.32);
+}
+
+.pk-action-btn.primary:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--braun-orange-edge);
+}
+
+.pk-action-btn.secondary {
+  background: linear-gradient(180deg, #32363d 0%, #23262b 100%);
+  color: #f3f4f6;
+  border: 1px solid #121417;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 3px 0 var(--braun-dark-edge),
+    0 4px 6px rgba(0, 0, 0, 0.22);
+}
+
+.pk-action-btn.secondary:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--braun-dark-edge);
+}
+
+.pk-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pk-action-btn.secondary:disabled {
+  opacity: 0.62;
+  color: #9ca3af;
+  box-shadow: 0 1px 0 var(--braun-dark-edge);
+}
+
+.pk-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+}
+
+/* Metronome-only numeric BPM stepper */
+.pk-bpm-stepper {
+  flex: 1.15;
+  display: grid;
+  grid-template-columns: 44px 1fr 44px;
+  min-height: 48px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #121417;
+  background: var(--braun-dark);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 3px 0 var(--braun-dark-edge),
+    0 4px 6px rgba(0, 0, 0, 0.22);
+}
+
+.pk-bpm-btn {
+  color: #f3f4f6;
+  font-size: 18px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.08s;
+}
+
+.pk-bpm-btn:first-child {
+  border-right: 1px solid rgba(0, 0, 0, 0.5);
+}
+
+.pk-bpm-btn:last-child {
+  border-left: 1px solid rgba(0, 0, 0, 0.5);
+}
+
+.pk-bpm-btn:active:not(:disabled) {
+  background: #17191d;
+}
+
+.pk-bpm-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.pk-bpm-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #f9fafb;
+  line-height: 1.05;
+  user-select: none;
+}
+
+.pk-bpm-val {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.pk-bpm-unit {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--bezel-ink);
+}
+
+/* Legacy Zone 3: Braun ET66 Tactile Function Strip (temporarily kept until Phase 2 completes) */
 .pk-control-strip {
   display: flex;
   flex-direction: column;
@@ -550,12 +940,14 @@ button {
 }
 
 .pk-orange-btn {
-  height: 38px;
-  padding: 0 10px;
+  height: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  padding: 0 12px;
   border-radius: 7px;
   background: linear-gradient(180deg, #f25f30 0%, var(--braun-orange) 100%);
   color: #ffffff;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 800;
   letter-spacing: 0.03em;
   border: 1px solid var(--braun-orange-edge);
@@ -582,9 +974,10 @@ button {
   border-radius: 50%;
   background: #ffffff;
   opacity: 0.9;
+  flex-shrink: 0;
 }
 
-/* Physical sliding MUTE switch */
+/* Physical sliding MUTE switch (legacy BraunControlStrip) */
 .pk-mute-wrap {
   display: flex;
   align-items: center;
@@ -647,19 +1040,35 @@ button {
 .pk-slide-txt.on { right: 7px; }
 .pk-slide-txt.off { left: 6px; }
 
-/* Zone 4: Recessed Lower Hardware Deck (Piano / Dual Drum Pads / Action Switches) */
+/* Zone 4A + 4B: Recessed Lower Hardware Deck with Mandatory Non-Interactive Guard Rail */
 .pk-lower-deck {
   flex-shrink: 0;
   background: linear-gradient(180deg, #212429 0%, #15171b 100%);
   border-radius: 12px;
-  padding: 8px 8px 10px;
+  padding: 0 6px 7px;
   border: 1px solid #0e1013;
   box-shadow:
     inset 0 2px 6px rgba(0, 0, 0, 0.7),
     0 1px 0 rgba(255, 255, 255, 0.65);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
+}
+
+/* Zone 4A: 20px (812) / 16px (667) non-interactive clearance guard rail above black keys */
+.pk-guard-rail {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--bezel-ink);
+  pointer-events: none;
+  user-select: none;
+  flex-shrink: 0;
 }
 
 .pk-deck-bar {
@@ -671,6 +1080,7 @@ button {
   letter-spacing: 0.08em;
   color: var(--bezel-ink);
   padding: 0 2px;
+  pointer-events: none;
 }
 
 .piano-wrap {
@@ -687,19 +1097,22 @@ button {
   user-select: none;
 }
 
-/* Concave Handheld Arcade/Drum Pads (Rhythm lower deck) */
+/* Concave Handheld Arcade/Drum Pads (Rhythm lower deck — 192-204px on 812) */
+.pk-pad-stage,
 .pk-drum-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
 
+.pk-pad-stage.single,
 .pk-drum-grid.single {
   grid-template-columns: 1fr;
 }
 
 .pk-drum-pad {
-  min-height: clamp(128px, 21.8dvh, 178px);
+  height: var(--lower-deck-h);
+  min-height: var(--lower-deck-h);
   border-radius: 10px;
   background: radial-gradient(circle at 50% 42%, #2c3038 0%, #1f2228 100%);
   border: 1.5px solid #393e48;
@@ -742,23 +1155,27 @@ button {
   color: var(--braun-orange);
 }
 
-/* Braun Hardware Action Switches (Ear Training lower deck) */
+/* Braun Hardware Action Switches (Ear Training lower deck — 192-204px on 812) */
+.pk-ear-switches,
 .pk-switch-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
 }
 
+.pk-ear-switches.cols-2,
 .pk-switch-grid.cols-2 {
   grid-template-columns: repeat(2, 1fr);
 }
 
+.pk-ear-switches.cols-4,
 .pk-switch-grid.cols-4 {
   grid-template-columns: repeat(2, 1fr);
 }
 
 .pk-hw-switch {
-  min-height: clamp(92px, 20.5dvh, 168px);
+  height: var(--lower-deck-h);
+  min-height: var(--lower-deck-h);
   border-radius: 9px;
   padding: 10px 8px;
   background: linear-gradient(180deg, #f4f1ea 0%, #e4dfd2 100%);
@@ -777,8 +1194,10 @@ button {
   transition: transform 0.06s, box-shadow 0.06s, background 0.1s;
 }
 
+.pk-ear-switches.cols-4 .pk-hw-switch,
 .pk-switch-grid.cols-4 .pk-hw-switch {
-  min-height: clamp(64px, 10.2dvh, 84px);
+  height: calc((var(--lower-deck-h) - 8px) / 2);
+  min-height: 0;
 }
 
 .pk-hw-switch:active {
@@ -834,6 +1253,21 @@ button {
   flex-direction: column;
   gap: 10px;
   border: 1.5px solid #0e100d;
+  flex-shrink: 0;
+}
+
+.modal-keybed-wrap {
+  flex-shrink: 0;
+}
+
+.modal-sticky-footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--bezel);
+  padding-top: 6px;
+  margin-top: auto;
+  flex-shrink: 0;
+  z-index: 4;
 }
 
 .row-between {
@@ -866,53 +1300,57 @@ button {
   }
 }
 
+/* Compact Viewport Budget (iPhone SE / 375×667) — ZERO overflow, 44px cartridges preserved */
 @media (max-height: 700px) {
+  :root {
+    --lower-deck-h: 137px;
+  }
+
   .pk-chassis {
-    gap: 5px;
+    gap: 6px;
     padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px));
   }
 
-  .pk-header {
-    padding: 0 10px;
+  .pk-util-header {
+    min-height: 34px;
   }
 
-  .pk-screw {
-    width: 6px;
-    height: 6px;
+  .pk-util-btn {
+    min-height: 34px;
+    padding: 0 9px;
+    font-size: 11px;
   }
 
-  .pk-screw::after {
-    top: 2.5px;
-  }
-
-  .pk-screw.tl,
-  .pk-screw.tr {
-    top: 5px;
-  }
-
-  .pk-screw.bl,
-  .pk-screw.br {
-    bottom: 5px;
-  }
-
+  /* STRICT: Cartridge keys NEVER shrink below 44px even on 667px height */
   .pk-cart-key {
-    height: 30px;
-    font-size: 12px;
+    min-height: 44px;
+    height: 44px;
+    font-size: 12.5px;
   }
 
   .pk-screen-well {
-    padding: 5px 7px 6px;
-    gap: 3px;
-  }
-
-  .pk-lcd {
-    min-height: 196px;
-    padding: 5px 7px;
+    padding: 5px 6px 4px;
     gap: 4px;
   }
 
+  .pk-lcd {
+    min-height: 176px;
+    padding: 6px 8px;
+    gap: 5px;
+  }
+
   .pk-lcd svg[aria-label*="五线谱"] {
-    max-height: 126px !important;
+    max-height: 120px !important;
+  }
+
+  .pk-lcd svg[aria-label*="大谱表"],
+  .pk-lcd svg[aria-label*="双手"],
+  .pk-lcd svg[aria-label*="锚点三音"] {
+    max-height: 188px !important;
+  }
+
+  .pk-lcd .dual-row-compact svg[aria-label*="五线谱"] {
+    max-height: 136px !important;
   }
 
   .cof-root {
@@ -920,13 +1358,13 @@ button {
   }
 
   .cof-top-grid {
-    grid-template-columns: 132px minmax(0, 1fr) !important;
+    grid-template-columns: 118px minmax(0, 1fr) !important;
     gap: 6px !important;
   }
 
   .cof-wheel-svg {
-    max-width: 132px !important;
-    max-height: 132px !important;
+    max-width: 118px !important;
+    max-height: 118px !important;
   }
 
   .cof-root [data-testid="cof-detail-card"] {
@@ -935,7 +1373,12 @@ button {
   }
 
   .cof-root [data-testid="cof-detail-card"] svg[aria-label*="五线谱"] {
-    max-height: 58px !important;
+    max-height: 48px !important;
+  }
+
+  .pk-action-btn,
+  .pk-bpm-stepper {
+    min-height: 44px;
   }
 
   .pk-control-strip {
@@ -944,13 +1387,34 @@ button {
   }
 
   .pk-rocker,
-  .pk-orange-btn,
   .pk-mute-wrap {
-    height: 32px;
+    height: 36px;
   }
 
   .pk-lower-deck {
-    padding: 5px 6px 6px;
-    gap: 3px;
+    padding: 0 6px 6px;
+  }
+
+  .pk-guard-rail {
+    height: 16px;
+  }
+
+  .pk-hw-switch {
+    padding: 8px 6px;
+  }
+
+  .modal-sheet {
+    max-height: 92dvh;
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .modal-lcd-inner {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .modal-sheet .piano-svg {
+    max-height: 96px;
   }
 }

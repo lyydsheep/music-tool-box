@@ -152,10 +152,15 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
             style={{
               color: 'var(--bezel-ink)',
               fontFamily: 'var(--font-mono)',
-              fontSize: '14px',
+              fontSize: '16px',
               fontWeight: 800,
               lineHeight: 1,
-              padding: '2px 6px',
+              minWidth: '36px',
+              minHeight: '36px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              margin: '-6px -6px -6px 0',
             }}
           >
             ×
@@ -306,7 +311,7 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
                   key={action.id}
                   type="button"
                   class={`lcd-btn${activeActionId === action.id ? ' active' : ''}`}
-                  style={{ minHeight: '28px', padding: '2px 8px', fontSize: '11px' }}
+                  style={{ minHeight: '36px', padding: '4px 10px', fontSize: '11px' }}
                   onClick={() => runDemoAction(action)}
                 >
                   {activeActionId === action.id ? '▶ ' : ''}
@@ -329,6 +334,7 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
         {/* Optional Recessed Interactive Mechanical Keybed */}
         {card.keyboardStartMidi !== undefined && (
           <div
+            class="modal-keybed-wrap"
             style={{
               background: 'linear-gradient(180deg, #212429 0%, #15171b 100%)',
               borderRadius: '8px',
@@ -337,6 +343,7 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
               display: 'flex',
               flexDirection: 'column',
               gap: '5px',
+              flexShrink: 0,
             }}
           >
             <div class="pk-deck-bar">
@@ -358,17 +365,19 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
           </div>
         )}
 
-        {/* Tactile Braun Burnt-Orange Return Button */}
-        <button
-          type="button"
-          class="pk-orange-btn"
-          data-testid="theory-modal-close"
-          style={{ width: '100%' }}
-          onClick={handleClose}
-        >
-          <span class="pk-orange-dot" aria-hidden="true" />
-          <span>返回掌机</span>
-        </button>
+        {/* Tactile Braun Burnt-Orange Return Button (Sticky Footer) */}
+        <div class="modal-sticky-footer">
+          <button
+            type="button"
+            class="pk-orange-btn"
+            data-testid="theory-modal-close"
+            style={{ width: '100%' }}
+            onClick={handleClose}
+          >
+            <span class="pk-orange-dot" aria-hidden="true" />
+            <span>返回掌机</span>
+          </button>
+        </div>
       </div>
     </div>
   );

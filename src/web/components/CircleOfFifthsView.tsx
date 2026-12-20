@@ -16,8 +16,8 @@ export interface CircleOfFifthsViewProps {
 const CX = 130;
 const CY = 130;
 const OUTER_R = 123;
-const MID_R = 79;
-const INNER_R = 45;
+const MID_R = 80;
+const INNER_R = 43;
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number): { x: number; y: number } {
   const rad = (angleDeg * Math.PI) / 180;
@@ -204,7 +204,17 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
     info.fifths === 0 ? '0 升降' : info.fifths > 0 ? `${info.fifths}#` : `${Math.abs(info.fifths)}b`;
 
   return (
-    <div class="cof-root" style={{ display: 'flex', flexDirection: 'column', gap: '7px', flex: 1 }}>
+    <div
+      class="cof-root"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '7px',
+        flex: 1,
+        minHeight: 0,
+        overflowY: 'auto',
+      }}
+    >
       <div
         class="cof-top-grid"
         style={{
@@ -298,10 +308,10 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
                 </text>
                 <text
                   x={minorPos.x}
-                  y={minorPos.y + 3.4}
+                  y={minorPos.y + 3.6}
                   text-anchor="middle"
                   font-family="var(--font-mono)"
-                  font-size="9.5"
+                  font-size="10.5"
                   font-weight={isSelected ? '800' : '700'}
                   fill={innerText}
                   style={{ textShadow: 'none' }}
@@ -429,7 +439,7 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
             <button
               type="button"
               class="lcd-btn"
-              style={{ minHeight: '22px', padding: '1px 5px', fontSize: '9.5px' }}
+              style={{ minHeight: '36px', padding: '2px 7px', fontSize: '10.5px' }}
               onClick={handlePlayScale}
             >
               ▶ 听音阶
@@ -439,13 +449,20 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
       </div>
 
       {/* 7-note scale strip */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: '3px' }}>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+          gap: '3px',
+          flexShrink: 0,
+        }}
+      >
         {info.scaleLabels.map((lbl, idx) => (
           <button
             key={`${selectedKey}-note-${idx}`}
             type="button"
             class={`lcd-btn mono${activeNoteIdx === idx ? ' active' : ''}`}
-            style={{ minHeight: '22px', padding: '1px 2px', fontSize: '10.5px' }}
+            style={{ minHeight: '36px', padding: '2px 2px', fontSize: '10.5px' }}
             onClick={() => handlePlayScaleNote(idx)}
           >
             {lbl}
