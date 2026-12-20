@@ -1,12 +1,12 @@
 import { ComponentType } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { audioEngine } from '../adapters/audio';
+import { triggerHaptic } from '../adapters/haptics';
 import {
   UserPreferences,
   loadPreferences,
   savePreferences,
 } from '../adapters/preferences';
-import { DisplayMode, HintLevel } from '../core/music/pitch';
 import { SightReadingPage } from './pages/SightReadingPage';
 
 type TabId = 'sight' | 'rhythm' | 'ear' | 'theory';
@@ -15,6 +15,7 @@ interface TabPageProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onOpenTheoryCard?: (cardId: string) => void;
+  shutterTick: number;
 }
 
 interface TheoryModalProps {
@@ -23,55 +24,16 @@ interface TheoryModalProps {
   onClose: () => void;
 }
 
-const DISPLAY_CYCLE: readonly DisplayMode[] = ['both', 'letter', 'solfege'];
-const DISPLAY_LABEL: Record<DisplayMode, string> = {
-  both: 'C/Do',
-  letter: '音名 C',
-  solfege: '唱名 Do',
-};
-
-const HINT_CYCLE: readonly HintLevel[] = ['beginner', 'guided', 'bare'];
-const HINT_LABEL: Record<HintLevel, string> = {
-  beginner: '全提示',
-  guided: '半脱拐',
-  bare: '纯真琴',
-};
-
-function NavIcon({ tab }: { tab: TabId }) {
-  switch (tab) {
-    case 'sight':
-      return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M9 18V5l12-2v13" />
-          <circle cx="6" cy="18" r="3" />
-          <circle cx="18" cy="16" r="3" />
-        </svg>
-      );
-    case 'rhythm':
-      return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M5 20h14L15 4H9L5 20Z" />
-          <path d="M12 16l4-8" />
-        </svg>
-      );
-    case 'ear':
-      return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 12h3l2-6 4 12 3-8 2 2h4" />
-        </svg>
-      );
-    case 'theory':
-      return (
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-        </svg>
-      );
-  }
-}
+const CARTRIDGES: ReadonlyArray<{ id: TabId; label: string; testId: string }> = [
+  { id: 'sight', label: '识谱', testId: 'tab-sight' },
+  { id: 'rhythm', label: '节奏', testId: 'tab-rhythm' },
+  { id: 'ear', label: '练耳', testId: 'tab-ear' },
+  { id: 'theory', label: '乐理', testId: 'tab-theory' },
+];
 
 export function App() {
   const [tab, setTab] = useState<TabId>('sight');
+  const [shutterTick, setShutterTick] = useState(0);
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences());
   const [activeTheoryCardId, setActiveTheoryCardId] = useState<string | null>(null);
   const [RhythmComp, setRhythmComp] = useState<ComponentType<TabPageProps> | null>(null);
@@ -113,121 +75,97 @@ export function App() {
     setPrefs((prev) => ({ ...prev, ...patch }));
   };
 
-  const cycleDisplayMode = () => {
-    const next = DISPLAY_CYCLE[(DISPLAY_CYCLE.indexOf(prefs.displayMode) + 1) % DISPLAY_CYCLE.length]!;
-    updatePrefs({ displayMode: next });
-  };
-
-  const cycleHintLevel = () => {
-    const next = HINT_CYCLE[(HINT_CYCLE.indexOf(prefs.hintLevel) + 1) % HINT_CYCLE.length]!;
-    updatePrefs({ hintLevel: next });
+  const handleSelectCartridge = (next: TabId) => {
+    audioEngine.unlock();
+    if (next === tab) return;
+    audioEngine.playMechanicalClick('cartridge');
+    triggerHaptic('tap');
+    setTab(next);
+    setShutterTick((n) => n + 1);
   };
 
   return (
-    <div class="app-shell">
-      <header class="top-bar">
-        <div class="brand-title">乐谱练习卡</div>
-        <div class="top-controls">
-          <button
-            type="button"
-            class={`pill-btn ${prefs.muted ? 'warn' : ''}`}
-            data-testid="toggle-mute"
-            onClick={() => {
-              audioEngine.unlock();
-              updatePrefs({ muted: !prefs.muted });
-            }}
-          >
-            {prefs.muted ? '静音中' : '声音开'}
-          </button>
-          <span class="top-divider" aria-hidden="true" />
-          <button
-            type="button"
-            class="pill-btn"
-            data-testid="toggle-display-mode"
-            onClick={cycleDisplayMode}
-          >
-            {DISPLAY_LABEL[prefs.displayMode]}
-          </button>
-          <span class="top-divider" aria-hidden="true" />
-          <button
-            type="button"
-            class={`pill-btn ${prefs.hintLevel === 'bare' ? 'active' : ''}`}
-            data-testid="toggle-hint-level"
-            onClick={cycleHintLevel}
-          >
-            {HINT_LABEL[prefs.hintLevel]}
-          </button>
-        </div>
-      </header>
+    <div class="handheld-stage">
+      <div class="pk-chassis">
+        <div class="pk-cart-seam" aria-hidden="true" />
+        <span class="pk-screw tl" aria-hidden="true" />
+        <span class="pk-screw tr" aria-hidden="true" />
+        <span class="pk-screw bl" aria-hidden="true" />
+        <span class="pk-screw br" aria-hidden="true" />
 
-      <main class="main-content">
+        <header class="pk-header">
+          <div class="pk-brand">
+            <span class={`pk-power-led ${prefs.muted ? 'muted' : ''}`} aria-hidden="true" />
+            <span>PK-1 POCKET</span>
+            <span style={{ opacity: 0.55, fontWeight: 600 }}>1-BIT LCD</span>
+          </div>
+          <div class="pk-speaker" aria-hidden="true">
+            {Array.from({ length: 21 }).map((_, i) => (
+              <span key={i} />
+            ))}
+          </div>
+        </header>
+
+        <nav class="pk-cartridge-rail" aria-label="卡带模式切换">
+          {CARTRIDGES.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              class={`pk-cart-key ${tab === c.id ? 'active' : ''}`}
+              data-testid={c.testId}
+              onClick={() => handleSelectCartridge(c.id)}
+            >
+              {c.label}
+            </button>
+          ))}
+        </nav>
+
         {tab === 'sight' && (
           <SightReadingPage
             prefs={prefs}
             onUpdatePrefs={updatePrefs}
             onOpenTheoryCard={(cardId) => setActiveTheoryCardId(cardId)}
+            shutterTick={shutterTick}
           />
         )}
-        {tab === 'rhythm' && (RhythmComp ? <RhythmComp prefs={prefs} onUpdatePrefs={updatePrefs} /> : <div class="paper-card">加载节奏模块中...</div>)}
-        {tab === 'ear' && (EarComp ? <EarComp prefs={prefs} onUpdatePrefs={updatePrefs} /> : <div class="paper-card">加载听觉模块中...</div>)}
+        {tab === 'rhythm' &&
+          (RhythmComp ? (
+            <RhythmComp prefs={prefs} onUpdatePrefs={updatePrefs} shutterTick={shutterTick} />
+          ) : (
+            <div class="pk-screen-well">
+              <div class="pk-lcd">LOADING RHYTHM CARTRIDGE...</div>
+            </div>
+          ))}
+        {tab === 'ear' &&
+          (EarComp ? (
+            <EarComp prefs={prefs} onUpdatePrefs={updatePrefs} shutterTick={shutterTick} />
+          ) : (
+            <div class="pk-screen-well">
+              <div class="pk-lcd">LOADING EAR CARTRIDGE...</div>
+            </div>
+          ))}
         {tab === 'theory' &&
           (TheoryComp ? (
             <TheoryComp
               prefs={prefs}
               onUpdatePrefs={updatePrefs}
               onOpenTheoryCard={(cardId) => setActiveTheoryCardId(cardId)}
+              shutterTick={shutterTick}
             />
           ) : (
-            <div class="paper-card">加载乐理工具箱中...</div>
+            <div class="pk-screen-well">
+              <div class="pk-lcd">LOADING THEORY CARTRIDGE...</div>
+            </div>
           ))}
-      </main>
 
-      <nav class="bottom-nav" aria-label="主导航">
-        <button
-          type="button"
-          class={`nav-tab ${tab === 'sight' ? 'active' : ''}`}
-          data-testid="tab-sight"
-          onClick={() => setTab('sight')}
-        >
-          <NavIcon tab="sight" />
-          <span>看谱</span>
-        </button>
-        <button
-          type="button"
-          class={`nav-tab ${tab === 'rhythm' ? 'active' : ''}`}
-          data-testid="tab-rhythm"
-          onClick={() => setTab('rhythm')}
-        >
-          <NavIcon tab="rhythm" />
-          <span>节奏</span>
-        </button>
-        <button
-          type="button"
-          class={`nav-tab ${tab === 'ear' ? 'active' : ''}`}
-          data-testid="tab-ear"
-          onClick={() => setTab('ear')}
-        >
-          <NavIcon tab="ear" />
-          <span>听觉</span>
-        </button>
-        <button
-          type="button"
-          class={`nav-tab ${tab === 'theory' ? 'active' : ''}`}
-          data-testid="tab-theory"
-          onClick={() => setTab('theory')}
-        >
-          <NavIcon tab="theory" />
-          <span>乐理</span>
-        </button>
-      </nav>
-
-      {ModalComp && (
-        <ModalComp
-          cardId={activeTheoryCardId}
-          prefs={prefs}
-          onClose={() => setActiveTheoryCardId(null)}
-        />
-      )}
+        {ModalComp && (
+          <ModalComp
+            cardId={activeTheoryCardId}
+            prefs={prefs}
+            onClose={() => setActiveTheoryCardId(null)}
+          />
+        )}
+      </div>
     </div>
   );
 }

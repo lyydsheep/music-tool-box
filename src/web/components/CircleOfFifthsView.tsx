@@ -8,13 +8,16 @@ import { StaffView } from './StaffView';
 export interface CircleOfFifthsViewProps {
   prefs?: UserPreferences;
   initialKey?: KeySignatureId;
+  selectedKey?: KeySignatureId;
+  onSelectKey?: (keyId: KeySignatureId) => void;
+  onActiveMidisChange?: (midis: number[], preferFlat: boolean, label?: string) => void;
 }
 
-const CX = 150;
-const CY = 150;
-const OUTER_R = 138;
-const MID_R = 86;
-const INNER_R = 46;
+const CX = 130;
+const CY = 130;
+const OUTER_R = 123;
+const MID_R = 79;
+const INNER_R = 45;
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number): { x: number; y: number } {
   const rad = (angleDeg * Math.PI) / 180;
@@ -46,20 +49,24 @@ function annularWedgePath(
   ].join(' ');
 }
 
-function formatKeyAccidentals(keyId: KeySignatureId): string {
+function formatKeyAccidentalsShort(keyId: KeySignatureId): string {
   const info = KEY_SIGNATURES[keyId];
-  if (info.accidentals.length === 0) return '无升降号（全白键）';
-  const kind = info.fifths > 0 ? '升号' : '降号';
-  const names = info.accidentals.map((a) => `${a.letter}${a.accidental === 1 ? '#' : 'b'}`).join('、');
-  return `${Math.abs(info.fifths)} 个${kind}：${names}`;
+  if (info.accidentals.length === 0) return '0 升降 · 全白键';
+  const kind = info.fifths > 0 ? '升' : '降';
+  const names = info.accidentals.map((a) => `${a.letter}${a.accidental === 1 ? '#' : 'b'}`).join(' ');
+  return `${Math.abs(info.fifths)}${kind}: ${names}`;
 }
 
 export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
-  const [selectedKey, setSelectedKey] = useState<KeySignatureId>(props.initialKey ?? 'C');
-  const [activeChordIdx, setActiveChordIdx] = useState<number | null>(null);
+  const [internalKey, setInternalKey] = useState<KeySignatureId>(props.initialKey ?? 'C');
+  const selectedKey = props.selectedKey ?? internalKey;
+
+  const [activeChordIdx, setActiveChordIdx] = useState<number>(0);
   const [activeNoteIdx, setActiveNoteIdx] = useState<number | null>(null);
   const cancelSeqRef = useRef<(() => void) | null>(null);
   const timerIdsRef = useRef<number[]>([]);
+  const onActiveMidisChangeRef = useRef(props.onActiveMidisChange);
+  onActiveMidisChangeRef.current = props.onActiveMidisChange;
 
   const clearPlayback = () => {
     cancelSeqRef.current?.();
@@ -79,40 +86,76 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
   const subdominantIdx = (selectedIdx + CIRCLE_OF_FIFTHS_ORDER.length - 1) % CIRCLE_OF_FIFTHS_ORDER.length;
   const dominantIdx = (selectedIdx + 1) % CIRCLE_OF_FIFTHS_ORDER.length;
 
+  // Sync active chord MIDIs to parent keybed whenever key changes externally or on mount.
+  useEffect(() => {
+    clearPlayback();
+    setActiveChordIdx(0);
+    setActiveNoteIdx(null);
+    const tonic = KEY_SIGNATURES[selectedKey].diatonicChords[0];
+    if (tonic) {
+      onActiveMidisChangeRef.current?.(
+        tonic.midis,
+        KEY_SIGNATURES[selectedKey].fifths < 0,
+        `${tonic.numeral} ${tonic.symbol}`,
+      );
+    }
+  }, [selectedKey]);
+
   const handleSelectKey = (keyId: KeySignatureId) => {
     clearPlayback();
-    setSelectedKey(keyId);
-    setActiveChordIdx(null);
+    if (props.selectedKey === undefined) {
+      setInternalKey(keyId);
+    }
+    props.onSelectKey?.(keyId);
+    setActiveChordIdx(0);
     setActiveNoteIdx(null);
     audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
     triggerHaptic('tap');
-    const tonic = KEY_SIGNATURES[keyId].diatonicChords[0];
+    const nextInfo = KEY_SIGNATURES[keyId];
+    const tonic = nextInfo.diatonicChords[0];
     if (tonic) {
+      onActiveMidisChangeRef.current?.(
+        tonic.midis,
+        nextInfo.fifths < 0,
+        `${tonic.numeral} ${tonic.symbol}`,
+      );
       cancelSeqRef.current = audioEngine.playChord(tonic.midis, { durationSec: 0.9, velocity: 0.72 });
     }
   };
 
   const handlePlayScale = () => {
     clearPlayback();
-    setActiveChordIdx(null);
     audioEngine.unlock();
     triggerHaptic('tap');
     const rootMidi = info.scaleMidis[0] ?? 60;
     const midis = [...info.scaleMidis, rootMidi + 12];
     const events = midis.map((m, i) => ({
       midis: [m],
-      offsetSec: i * 0.26,
-      durationSec: 0.34,
+      offsetSec: i * 0.24,
+      durationSec: 0.32,
       velocity: 0.74,
     }));
     cancelSeqRef.current = audioEngine.playSequence(events);
-    midis.forEach((_, idx) => {
+    midis.forEach((m, idx) => {
       const id = window.setTimeout(() => {
+        const label = info.scaleLabels[idx % info.scaleLabels.length] ?? '';
         setActiveNoteIdx(idx % info.scaleLabels.length);
-      }, idx * 260);
+        onActiveMidisChangeRef.current?.([m], info.fifths < 0, `${info.id} 音阶 · ${label}`);
+      }, idx * 240);
       timerIdsRef.current.push(id);
     });
-    const endId = window.setTimeout(() => setActiveNoteIdx(null), midis.length * 260 + 250);
+    const endId = window.setTimeout(() => {
+      setActiveNoteIdx(null);
+      const activeChord = info.diatonicChords[activeChordIdx] ?? info.diatonicChords[0];
+      if (activeChord) {
+        onActiveMidisChangeRef.current?.(
+          activeChord.midis,
+          info.fifths < 0,
+          `${activeChord.numeral} ${activeChord.symbol}`,
+        );
+      }
+    }, midis.length * 240 + 220);
     timerIdsRef.current.push(endId);
   };
 
@@ -121,45 +164,70 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
     if (!chord) return;
     clearPlayback();
     setActiveNoteIdx(null);
-    audioEngine.unlock();
-    triggerHaptic('tap');
     setActiveChordIdx(idx);
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    onActiveMidisChangeRef.current?.(
+      chord.midis,
+      info.fifths < 0,
+      `${chord.numeral} ${chord.symbol}`,
+    );
     cancelSeqRef.current = audioEngine.playChord(chord.midis, { durationSec: 1.05, velocity: 0.76 });
-    const id = window.setTimeout(() => setActiveChordIdx(null), 900);
-    timerIdsRef.current.push(id);
   };
 
   const handlePlayScaleNote = (idx: number) => {
     const midi = info.scaleMidis[idx];
+    const lbl = info.scaleLabels[idx];
     if (midi === undefined) return;
     clearPlayback();
-    setActiveChordIdx(null);
     audioEngine.unlock();
     triggerHaptic('tap');
     setActiveNoteIdx(idx);
-    cancelSeqRef.current = audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.76 });
-    const id = window.setTimeout(() => setActiveNoteIdx(null), 500);
+    onActiveMidisChangeRef.current?.([midi], info.fifths < 0, `${info.id} · ${lbl ?? ''}`);
+    cancelSeqRef.current = audioEngine.playNote(midi, { durationSec: 0.65, velocity: 0.76 });
+    const id = window.setTimeout(() => {
+      setActiveNoteIdx(null);
+      const activeChord = info.diatonicChords[activeChordIdx] ?? info.diatonicChords[0];
+      if (activeChord) {
+        onActiveMidisChangeRef.current?.(
+          activeChord.midis,
+          info.fifths < 0,
+          `${activeChord.numeral} ${activeChord.symbol}`,
+        );
+      }
+    }, 520);
     timerIdsRef.current.push(id);
   };
 
   const accShort =
-    info.fifths === 0 ? '0 升降' : info.fifths > 0 ? `${info.fifths} 升 (#)` : `${Math.abs(info.fifths)} 降 (b)`;
+    info.fifths === 0 ? '0 升降' : info.fifths > 0 ? `${info.fifths}#` : `${Math.abs(info.fifths)}b`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      <section style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <div class="section-rule">
-          <h3 class="section-title">五度圈交互转盘</h3>
-          <span class="section-sub">外圈大调 · 内圈关系小调</span>
-        </div>
-
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '164px minmax(0, 1fr)',
+          gap: '8px',
+          alignItems: 'center',
+        }}
+      >
         <svg
-          viewBox="0 0 300 300"
+          viewBox="0 0 260 260"
           width="100%"
           role="group"
           aria-label="五度圈"
-          style={{ display: 'block', maxWidth: '300px', margin: '4px auto 0', userSelect: 'none' }}
+          style={{ display: 'block', maxWidth: '164px', margin: '0 auto', userSelect: 'none' }}
         >
+          <defs>
+            <pattern id="cof-lcd-dither" width="4" height="4" patternUnits="userSpaceOnUse">
+              <rect width="4" height="4" fill="#CAD2C0" />
+              <rect x="0" y="0" width="1.35" height="1.35" fill="#181A17" opacity="0.32" />
+              <rect x="2" y="2" width="1.35" height="1.35" fill="#181A17" opacity="0.32" />
+            </pattern>
+          </defs>
+
           {CIRCLE_OF_FIFTHS_ORDER.map((keyId, i) => {
             const keyInfo = KEY_SIGNATURES[keyId];
             const centerDeg = -90 + i * 30;
@@ -169,17 +237,17 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
             const isNeighbor = !isSelected && (i === subdominantIdx || i === dominantIdx);
 
             const outerFill = isSelected
-              ? '#C23B22'
+              ? '#181A17'
               : isNeighbor
-                ? '#EAE3D5'
-                : '#FAF8F4';
+                ? 'url(#cof-lcd-dither)'
+                : '#CAD2C0';
             const innerFill = isSelected
-              ? '#161513'
+              ? '#181A17'
               : isNeighbor
-                ? '#EAE3D5'
-                : '#F1EDE5';
-            const outerText = isSelected ? '#FAF8F4' : '#161513';
-            const innerText = isSelected ? '#FAF8F4' : '#5C5953';
+                ? 'url(#cof-lcd-dither)'
+                : '#BEC7B3';
+            const outerText = isSelected ? '#CAD2C0' : '#181A17';
+            const innerText = isSelected ? '#CAD2C0' : '#3E453A';
 
             const majorPos = polarToCartesian(CX, CY, (OUTER_R + MID_R) / 2, centerDeg);
             const minorPos = polarToCartesian(CX, CY, (MID_R + INNER_R) / 2, centerDeg);
@@ -204,35 +272,37 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
                 <path
                   d={annularWedgePath(CX, CY, MID_R, OUTER_R, startDeg, endDeg)}
                   fill={outerFill}
-                  stroke="#D6D0C4"
-                  stroke-width="1"
+                  stroke="#181A17"
+                  stroke-width={isSelected ? '1.6' : '1'}
                 />
                 <path
                   d={annularWedgePath(CX, CY, INNER_R, MID_R, startDeg, endDeg)}
                   fill={innerFill}
-                  stroke="#D6D0C4"
-                  stroke-width="1"
+                  stroke="#181A17"
+                  stroke-width={isSelected ? '1.4' : '0.9'}
                 />
                 <text
                   x={majorPos.x}
                   y={majorPos.y + 4.5}
                   text-anchor="middle"
-                  font-family="var(--font-serif)"
+                  font-family="var(--font-mono)"
                   font-size="13.5"
-                  font-weight="700"
+                  font-weight="800"
                   fill={outerText}
+                  style={{ textShadow: 'none' }}
                   pointer-events="none"
                 >
                   {keyId}
                 </text>
                 <text
                   x={minorPos.x}
-                  y={minorPos.y + 3.5}
+                  y={minorPos.y + 3.2}
                   text-anchor="middle"
                   font-family="var(--font-mono)"
-                  font-size="9.5"
-                  font-weight={isSelected ? '600' : '500'}
+                  font-size="8.6"
+                  font-weight={isSelected ? '800' : '700'}
                   fill={innerText}
+                  style={{ textShadow: 'none' }}
                   pointer-events="none"
                 >
                   {keyInfo.relativeMinor}
@@ -245,187 +315,157 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
             cx={CX}
             cy={CY}
             r={INNER_R - 1}
-            fill="#FFFFFF"
-            stroke="#D6D0C4"
-            stroke-width="1"
+            fill="#CAD2C0"
+            stroke="#181A17"
+            stroke-width="1.5"
           />
           <text
             x={CX}
-            y={CY - 8}
+            y={CY - 7}
             text-anchor="middle"
-            font-family="var(--font-serif)"
+            font-family="var(--font-mono)"
             font-size="14"
-            font-weight="700"
-            fill="#161513"
+            font-weight="800"
+            fill="#181A17"
           >
-            {info.id} 大调
+            {info.id}
           </text>
           <text
             x={CX}
             y={CY + 8}
             text-anchor="middle"
             font-family="var(--font-mono)"
-            font-size="10"
-            font-weight="500"
-            fill="#5C5953"
+            font-size="9.5"
+            font-weight="700"
+            fill="#181A17"
           >
-            {info.relativeMinor} 小调
+            {info.relativeMinor}
           </text>
           <text
             x={CX}
-            y={CY + 23}
+            y={CY + 22}
             text-anchor="middle"
             font-family="var(--font-mono)"
-            font-size="9"
-            font-weight="500"
-            fill="#969188"
+            font-size="8.5"
+            font-weight="700"
+            fill="#4D5448"
           >
             {accShort}
           </text>
         </svg>
 
-        <div
-          class="row-between"
+        <section
+          data-testid="cof-detail-card"
+          class="lcd-dither-box"
           style={{
-            fontSize: '11px',
-            color: 'var(--ink-3)',
-            paddingTop: '4px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            minWidth: 0,
+            padding: '7px 8px',
           }}
         >
-          <span>逆时针加降号 (b)</span>
-          <span>浅底为 IV / V 邻调</span>
-          <span>顺时针加升号 (#)</span>
-        </div>
-      </section>
-
-      <section
-        data-testid="cof-detail-card"
-        style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
-      >
-        <div
-          class="row-between"
-          style={{
-            paddingBottom: '10px',
-            borderBottom: '1px solid var(--rule)',
-            alignItems: 'flex-end',
-          }}
-        >
-          <div>
-            <h3
-              class="serif"
-              style={{
-                margin: 0,
-                fontSize: '20px',
-                fontWeight: 700,
-                lineHeight: 1.2,
-                color: 'var(--ink)',
-              }}
-            >
-              {info.nameZh} · {info.relativeMinor}
-            </h3>
-            <p class="section-sub" style={{ marginTop: '4px' }}>
-              {formatKeyAccidentals(selectedKey)}
-            </p>
+          <div class="row-between" style={{ gap: '4px' }}>
+            <span class="lcd-inv-tag mono">
+              {info.id} 大调
+            </span>
+            <span class="mono" style={{ fontSize: '10.5px', fontWeight: 700 }}>
+              {info.relativeMinor}
+            </span>
           </div>
-          <button
-            type="button"
-            class="secondary-btn"
-            style={{ minHeight: '34px', padding: '5px 12px', fontSize: '12px', flexShrink: 0 }}
-            onClick={handlePlayScale}
-          >
-            听音阶
-          </button>
-        </div>
 
-        <div class="sheet-stage">
-          <StaffView
-            mode="treble"
-            keySignature={selectedKey}
-            notes={[]}
-            ariaLabel={`${info.nameZh}调号五线谱`}
-          />
-        </div>
-
-        <div>
-          <div class="section-title" style={{ marginBottom: '8px' }}>
-            本调音阶（点击单音试听）
-          </div>
-          <div class="chip-row">
-            {info.scaleLabels.map((lbl, idx) => (
-              <button
-                key={`${selectedKey}-note-${idx}`}
-                type="button"
-                class={`chip mono${activeNoteIdx === idx ? ' active' : ''}`}
-                onClick={() => handlePlayScaleNote(idx)}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div>
-          <div class="section-title" style={{ marginBottom: '8px' }}>
-            常用顺阶和弦
-          </div>
           <div
+            class="mono"
             style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-              borderTop: '1px solid var(--rule)',
-              borderLeft: '1px solid var(--rule)',
+              fontSize: '10px',
+              fontWeight: 700,
+              color: 'var(--lcd-ink)',
+              lineHeight: 1.3,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
             }}
           >
-            {info.diatonicChords.map((chord, idx) => {
-              const isPlaying = activeChordIdx === idx;
-              return (
-                <button
-                  key={`${selectedKey}-chord-${chord.numeral}`}
-                  type="button"
-                  data-testid={`cof-chord-${chord.numeral}`}
-                  style={{
-                    textAlign: 'left',
-                    padding: '12px 14px',
-                    borderRight: '1px solid var(--rule)',
-                    borderBottom: '1px solid var(--rule)',
-                    background: isPlaying ? 'var(--accent-tint)' : 'var(--bg-surface)',
-                    transition: 'background 0.12s',
-                  }}
-                  onClick={() => handlePlayChord(idx)}
-                >
-                  <div class="row-between">
-                    <span
-                      class="mono"
-                      style={{
-                        fontSize: '11px',
-                        fontWeight: 600,
-                        letterSpacing: '0.04em',
-                        color: isPlaying ? 'var(--accent)' : 'var(--ink-3)',
-                      }}
-                    >
-                      {chord.numeral}
-                    </span>
-                    <span style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
-                      {chord.quality === 'major' ? '大三和弦' : '小三和弦'}
-                    </span>
-                  </div>
-                  <div
-                    class="serif"
-                    style={{
-                      fontSize: '19px',
-                      fontWeight: 700,
-                      color: isPlaying ? 'var(--accent)' : 'var(--ink)',
-                      marginTop: '4px',
-                    }}
-                  >
-                    {chord.symbol}
-                  </div>
-                </button>
-              );
-            })}
+            {formatKeyAccidentalsShort(selectedKey)}
           </div>
-        </div>
-      </section>
+
+          <div
+            style={{
+              background: 'var(--lcd-bg)',
+              border: '1px solid var(--lcd-ink)',
+              borderRadius: '2px',
+              padding: '2px 3px',
+            }}
+          >
+            <StaffView
+              mode="treble"
+              keySignature={selectedKey}
+              notes={[]}
+              width={210}
+              ariaLabel={`${info.nameZh}调号五线谱`}
+            />
+          </div>
+
+          <div class="row-between" style={{ gap: '4px' }}>
+            <span class="mono" style={{ fontSize: '9.5px', color: 'var(--lcd-mid)', fontWeight: 700, whiteSpace: 'nowrap' }}>
+              逆b 顺#
+            </span>
+            <button
+              type="button"
+              class="lcd-btn"
+              style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
+              onClick={handlePlayScale}
+            >
+              ▶ 听音阶
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* 7-note scale strip */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: '3px' }}>
+        {info.scaleLabels.map((lbl, idx) => (
+          <button
+            key={`${selectedKey}-note-${idx}`}
+            type="button"
+            class={`lcd-btn mono${activeNoteIdx === idx ? ' active' : ''}`}
+            style={{ minHeight: '22px', padding: '1px 2px', fontSize: '10.5px' }}
+            onClick={() => handlePlayScaleNote(idx)}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {/* 4 clickable diatonic chords I / IV / V / vi synced to lower keybed */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '4px' }}>
+        {info.diatonicChords.map((chord, idx) => {
+          const isActive = activeChordIdx === idx;
+          return (
+            <button
+              key={`${selectedKey}-chord-${chord.numeral}`}
+              type="button"
+              data-testid={`cof-chord-${chord.numeral}`}
+              class={`lcd-btn${isActive ? ' active' : ''}`}
+              style={{
+                flexDirection: 'column',
+                minHeight: '36px',
+                padding: '3px 4px',
+                gap: '1px',
+                lineHeight: 1.15,
+              }}
+              onClick={() => handlePlayChord(idx)}
+            >
+              <span class="mono" style={{ fontSize: '9.5px', opacity: isActive ? 0.85 : 0.72 }}>
+                {chord.numeral}
+              </span>
+              <span class="mono" style={{ fontSize: '12px', fontWeight: 800 }}>
+                {chord.symbol}
+              </span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

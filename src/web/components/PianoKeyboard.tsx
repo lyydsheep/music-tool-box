@@ -14,11 +14,15 @@ export interface PianoKeyboardProps {
   preferFlat?: boolean;
   displayMode: DisplayMode;
   hintLevel: HintLevel;
+  labelsFaded?: boolean;
   showBlackGroupGuides?: boolean;
   highlightMidis?: readonly number[];
   correctMidis?: readonly number[];
   wrongMidis?: readonly number[];
+  dotMidis?: readonly number[];
   fingerLabels?: Readonly<Record<number, string>>;
+  deckLabel?: string;
+  deckRightLabel?: string;
   onPress: (midi: number, key: KeyRect) => void;
   onRelease?: (midi: number) => void;
 }
@@ -92,36 +96,35 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
   const blackKeys = geom.keys.filter((k) => k.isBlack);
 
   const viewW = 320;
-  const viewH = geom.rows === 2 ? 236 : 152;
+  const viewH = geom.rows === 2 ? 228 : 148;
   const sx = viewW / geom.width;
   const sy = viewH / geom.height;
 
   const keyFill = (key: KeyRect): string => {
     const isPressed = pressedMidis.includes(key.midi);
-    if (props.wrongMidis?.includes(key.midi)) return key.isBlack ? '#8C231A' : '#F3C7C2';
-    if (props.correctMidis?.includes(key.midi)) return key.isBlack ? '#175436' : '#C3DFD0';
-    if (props.highlightMidis?.includes(key.midi)) return key.isBlack ? '#9A5D18' : '#F1DFB6';
-    if (isPressed) return key.isBlack ? '#34322E' : '#EAE5DA';
+    if (props.wrongMidis?.includes(key.midi)) return key.isBlack ? '#8C231A' : '#F8CCC2';
+    if (props.correctMidis?.includes(key.midi)) return key.isBlack ? '#156A3A' : '#CBEED7';
+    if (props.highlightMidis?.includes(key.midi)) return key.isBlack ? '#B8421B' : '#FCE0D4';
+    if (isPressed) return key.isBlack ? '#383C44' : '#DFDCD1';
     return key.isBlack ? 'url(#pk-ebony)' : 'url(#pk-ivory)';
   };
+
+  const labelOpacity = props.labelsFaded ? 0.12 : 1;
 
   return (
     <div class="piano-wrap">
       {props.showBlackGroupGuides && geom.rows === 1 && (
         <div
-          class="row-between"
+          class="row-between mono"
           data-testid="black-group-guides"
-          style={{ marginBottom: '8px', gap: '8px' }}
+          style={{ marginBottom: '5px', gap: '6px', fontSize: '10px', color: '#cbd2dc' }}
         >
           <span
             style={{
               flex: '0 0 38%',
               textAlign: 'center',
-              fontSize: '11px',
-              fontWeight: 600,
-              color: 'var(--ink-2)',
-              borderBottom: '1.5px solid var(--brass)',
-              paddingBottom: '3px',
+              borderBottom: '2px solid #e85222',
+              paddingBottom: '2px',
             }}
           >
             2 黑键 · 左找 C
@@ -130,11 +133,8 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
             style={{
               flex: '1',
               textAlign: 'center',
-              fontSize: '11px',
-              fontWeight: 600,
-              color: 'var(--ink-2)',
-              borderBottom: '1.5px solid var(--ink)',
-              paddingBottom: '3px',
+              borderBottom: '2px solid #9ca3af',
+              paddingBottom: '2px',
             }}
           >
             3 黑键 · 左找 F
@@ -144,180 +144,182 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
       {geom.rows === 2 && (
         <div
           class="row-between mono"
-          style={{ fontSize: '10px', color: 'var(--ink-3)', marginBottom: '6px', letterSpacing: '0.04em' }}
+          style={{ fontSize: '9.5px', color: '#9ba1a8', marginBottom: '4px' }}
         >
-          <span>RH 高音区 C4–C5</span>
-          <span>LH 低音区 C3–C4</span>
+          <span>上排 RH C4-C5</span>
+          <span>下排 LH C3-C4</span>
         </div>
       )}
-      <div
-        style={{
-          background: '#1C1B18',
-          padding: '4px 3px 3px',
-          borderRadius: '6px',
-        }}
+
+      <svg
+        ref={svgRef}
+        class="piano-svg"
+        viewBox={`0 0 ${viewW} ${viewH}`}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        role="group"
+        aria-label="虚拟钢琴键盘"
       >
-        <svg
-          ref={svgRef}
-          class="piano-svg"
-          viewBox={`0 0 ${viewW} ${viewH}`}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerEnd}
-          onPointerCancel={handlePointerEnd}
-          role="group"
-          aria-label="虚拟钢琴键盘"
-        >
-          <defs>
-            <linearGradient id="pk-ivory" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#FDFCF9" />
-              <stop offset="86%" stop-color="#F7F4EC" />
-              <stop offset="100%" stop-color="#E7E1D3" />
-            </linearGradient>
-            <linearGradient id="pk-ebony" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#2D2B27" />
-              <stop offset="80%" stop-color="#191815" />
-              <stop offset="100%" stop-color="#0E0D0B" />
-            </linearGradient>
-          </defs>
+        <defs>
+          <linearGradient id="pk-ivory" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#F7F5EE" />
+            <stop offset="86%" stop-color="#ECE9DE" />
+            <stop offset="100%" stop-color="#D7D2C5" />
+          </linearGradient>
+          <linearGradient id="pk-ebony" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#353942" />
+            <stop offset="80%" stop-color="#1E2025" />
+            <stop offset="100%" stop-color="#111316" />
+          </linearGradient>
+        </defs>
 
-          {whiteKeys.map((key) => {
-            const x = key.x * sx;
-            const y = key.y * sy;
-            const w = key.width * sx;
-            const h = key.height * sy;
-            const cx = x + w / 2;
-            const isPressed = pressedMidis.includes(key.midi);
-            const lbl = formatPitchLabel(key.pitch, props.displayMode);
-            const finger = props.fingerLabels?.[key.midi];
-            const showText = props.hintLevel === 'beginner';
-            const showMiddleDot = key.isMiddleC && props.hintLevel !== 'bare' && !finger;
-            const compact = geom.rows === 2 || whiteKeys.length > 8;
-            return (
-              <g
-                key={`w-${key.row}-${key.midi}`}
-                data-midi={key.midi}
-                data-key-label={key.pitch.name}
-                transform={isPressed ? 'translate(0, 1.5)' : undefined}
-              >
-                <path
-                  d={bottomRoundedRectPath(x + 0.8, y, w - 1.6, h - 1.5, 4)}
-                  fill={keyFill(key)}
-                  stroke="#CFC8B8"
-                  stroke-width="0.9"
+        {whiteKeys.map((key) => {
+          const x = key.x * sx;
+          const y = key.y * sy;
+          const w = key.width * sx;
+          const h = key.height * sy;
+          const cx = x + w / 2;
+          const isPressed = pressedMidis.includes(key.midi);
+          const lbl = formatPitchLabel(key.pitch, props.displayMode);
+          const finger = props.fingerLabels?.[key.midi];
+          const showText = props.hintLevel === 'beginner';
+          const hasOrangeDot =
+            props.dotMidis?.includes(key.midi) ||
+            props.highlightMidis?.includes(key.midi) ||
+            (key.isMiddleC && props.hintLevel === 'guided' && !finger);
+          const compact = geom.rows === 2 || whiteKeys.length > 8;
+          return (
+            <g
+              key={`w-${key.row}-${key.midi}`}
+              data-midi={key.midi}
+              data-key-label={key.pitch.name}
+              transform={isPressed ? 'translate(0, 2)' : undefined}
+            >
+              <path
+                d={bottomRoundedRectPath(x + 1, y, w - 2, h - 2.5, 4.5)}
+                fill={keyFill(key)}
+                stroke="#0F1114"
+                stroke-width="1"
+              />
+              {hasOrangeDot && !finger && (
+                <circle
+                  cx={cx}
+                  cy={y + h - (compact ? 29 : 36)}
+                  r={compact ? '3.1' : '3.8'}
+                  fill="#E85222"
                 />
-                {showMiddleDot && (
-                  <circle
-                    cx={cx}
-                    cy={y + h - (compact ? 29 : 36)}
-                    r={compact ? '2.8' : '3.2'}
-                    fill="#A6651B"
-                  />
-                )}
-                {finger && (
-                  <g>
-                    <circle cx={cx} cy={y + h * 0.67} r={compact ? '8.5' : '10'} fill="#161513" />
-                    <text
-                      x={cx}
-                      y={y + h * 0.67 + 3.6}
-                      font-size={compact ? '9.5' : '10.5'}
-                      font-weight="700"
-                      fill="#FAF8F4"
-                      text-anchor="middle"
-                    >
-                      {finger}
-                    </text>
-                  </g>
-                )}
-                {showText && (
-                  <>
-                    <text
-                      x={cx}
-                      y={y + h - (lbl.secondary ? (compact ? 16 : 19) : 10)}
-                      font-size={compact ? '10.5' : '12.5'}
-                      font-weight="700"
-                      fill="#161513"
-                      text-anchor="middle"
-                    >
-                      {lbl.primary}
-                    </text>
-                    {lbl.secondary && (
-                      <text
-                        x={cx}
-                        y={y + h - 6.5}
-                        font-size={compact ? '8' : '9'}
-                        font-weight="500"
-                        fill="#7A756B"
-                        text-anchor="middle"
-                      >
-                        {lbl.secondary}
-                      </text>
-                    )}
-                  </>
-                )}
-              </g>
-            );
-          })}
-
-          {blackKeys.map((key) => {
-            const x = key.x * sx;
-            const y = key.y * sy;
-            const w = key.width * sx;
-            const h = key.height * sy;
-            const cx = x + w / 2;
-            const isPressed = pressedMidis.includes(key.midi);
-            const finger = props.fingerLabels?.[key.midi];
-            const compact = geom.rows === 2 || whiteKeys.length > 8;
-            return (
-              <g
-                key={`b-${key.row}-${key.midi}`}
-                data-midi={key.midi}
-                data-key-label={key.pitch.name}
-                transform={isPressed ? 'translate(0, 1.5)' : undefined}
-              >
-                <path
-                  d={bottomRoundedRectPath(x, y, w, h, 3)}
-                  fill={keyFill(key)}
-                  stroke="#0C0B09"
-                  stroke-width="0.9"
-                />
-                <line
-                  x1={x + 2.5}
-                  y1={y + 2}
-                  x2={x + 2.5}
-                  y2={y + h - 6}
-                  stroke="rgba(255,255,255,0.12)"
-                  stroke-width="1"
-                />
-                {finger && (
+              )}
+              {finger && (
+                <g>
+                  <circle cx={cx} cy={y + h * 0.67} r={compact ? '8.5' : '9.8'} fill="#181A17" />
                   <text
                     x={cx}
-                    y={y + h - 8}
-                    font-size={compact ? '9' : '10'}
+                    y={y + h * 0.67 + 3.6}
+                    font-size={compact ? '9.5' : '10.5'}
                     font-weight="700"
-                    fill="#F3D08E"
+                    fill="#F7F5EE"
                     text-anchor="middle"
                   >
                     {finger}
                   </text>
-                )}
-                {props.hintLevel === 'beginner' && !finger && (
+                </g>
+              )}
+              {showText && (
+                <g opacity={labelOpacity}>
                   <text
                     x={cx}
-                    y={y + h - 8}
-                    font-size={compact ? '7.5' : '8.5'}
-                    font-weight="600"
-                    fill="#B7B1A5"
+                    y={y + h - (lbl.secondary ? (compact ? 16 : 19) : 10)}
+                    font-size={compact ? '10.5' : '12.5'}
+                    font-weight="800"
+                    fill="#181A17"
                     text-anchor="middle"
                   >
-                    {key.pitch.label}
+                    {lbl.primary}
                   </text>
-                )}
-              </g>
-            );
-          })}
-        </svg>
-      </div>
+                  {lbl.secondary && (
+                    <text
+                      x={cx}
+                      y={y + h - 6.5}
+                      font-size={compact ? '8' : '8.8'}
+                      font-weight="600"
+                      fill="#5A5E56"
+                      text-anchor="middle"
+                    >
+                      {lbl.secondary}
+                    </text>
+                  )}
+                </g>
+              )}
+            </g>
+          );
+        })}
+
+        {blackKeys.map((key) => {
+          const x = key.x * sx;
+          const y = key.y * sy;
+          const w = key.width * sx;
+          const h = key.height * sy;
+          const cx = x + w / 2;
+          const isPressed = pressedMidis.includes(key.midi);
+          const finger = props.fingerLabels?.[key.midi];
+          const hasOrangeDot =
+            props.dotMidis?.includes(key.midi) || props.highlightMidis?.includes(key.midi);
+          const compact = geom.rows === 2 || whiteKeys.length > 8;
+          return (
+            <g
+              key={`b-${key.row}-${key.midi}`}
+              data-midi={key.midi}
+              data-key-label={key.pitch.name}
+              transform={isPressed ? 'translate(0, 2)' : undefined}
+            >
+              <path
+                d={bottomRoundedRectPath(x, y, w, h, 3.2)}
+                fill={keyFill(key)}
+                stroke="#0A0B0D"
+                stroke-width="1"
+              />
+              <line
+                x1={x + 2.5}
+                y1={y + 2}
+                x2={x + 2.5}
+                y2={y + h - 6}
+                stroke="rgba(255,255,255,0.12)"
+                stroke-width="1"
+              />
+              {hasOrangeDot && !finger && (
+                <circle cx={cx} cy={y + h - 18} r="2.8" fill="#E85222" />
+              )}
+              {finger && (
+                <text
+                  x={cx}
+                  y={y + h - 8}
+                  font-size={compact ? '9' : '10'}
+                  font-weight="700"
+                  fill="#FDE047"
+                  text-anchor="middle"
+                >
+                  {finger}
+                </text>
+              )}
+              {props.hintLevel === 'beginner' && !finger && (
+                <text
+                  x={cx}
+                  y={y + h - 8}
+                  font-size={compact ? '7.5' : '8.2'}
+                  font-weight="700"
+                  fill="#C4C9D0"
+                  opacity={labelOpacity}
+                  text-anchor="middle"
+                >
+                  {key.pitch.label}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
     </div>
   );
 }

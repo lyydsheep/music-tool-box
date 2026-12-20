@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   SIGHT_STAGES,
   SightQuestion,
-  SightStageConfig,
   SightStageId,
   evaluateSightIntervalChoice,
   evaluateSightKeyPress,
@@ -13,16 +12,26 @@ import {
 import {
   SessionMode,
   SessionState,
+  WrongFeedback,
   averageReactionMs,
   createSession,
   reduceSession,
 } from '../../core/engine/session';
-import { BEGINNER_INTERVALS, KEY_SIGNATURES } from '../../core/music/keys';
-import { formatPitchLabel } from '../../core/music/pitch';
+import { BEGINNER_INTERVALS, KEY_SIGNATURES, KeySignatureId, accidentalInKey } from '../../core/music/keys';
+import {
+  Clef,
+  DisplayMode,
+  HintLevel,
+  Letter,
+  Pitch,
+  formatPitchLabel,
+  makePitch,
+} from '../../core/music/pitch';
 import { StaffNoteInput } from '../../core/engraving/staffLayout';
 import { audioEngine } from '../../adapters/audio';
 import { triggerHaptic } from '../../adapters/haptics';
 import { UserPreferences } from '../../adapters/preferences';
+import { BraunControlStrip, LowerHardwareDeck } from '../components/HandheldShell';
 import { StaffView } from '../components/StaffView';
 import { PianoKeyboard } from '../components/PianoKeyboard';
 
@@ -30,27 +39,96 @@ export interface SightReadingPageProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onOpenTheoryCard: (cardId: string) => void;
+  shutterTick?: number;
 }
 
+const DEFAULT_STAGE_ID: SightStageId = 'L2';
 const SPRINT_DURATION_SEC = 60;
+
+const STAGE_SHORT_TITLE: Record<SightStageId, string> = {
+  L0: '琴键热身',
+  L1: '锚点三音',
+  L2: '右手五指',
+  L3: '高音全白',
+  L4: '左手五指',
+  L5: '低音全白',
+  L6: '大谱双手',
+  L7: '升降调号',
+  INT: '音程速读',
+  PHR: '短句视奏',
+  CHD: '三和弦',
+};
+
+const STAGE_RANGE_HINT: Partial<Record<SightStageId, string>> = {
+  L0: '黑键分组 · 定位白键',
+  L2: '高音 C4–G4 五指位',
+  L3: '高音 C4–C5 全白键',
+  L4: '低音 F3–C4 五指位',
+  L5: '低音 C3–C4 全白键',
+};
+
+const TREBLE_SHORT_ANCHORS: readonly Pitch[] = [
+  makePitch('C', 4),
+  makePitch('G', 4),
+  makePitch('C', 5),
+];
+
+const BASS_SHORT_ANCHORS: readonly Pitch[] = [
+  makePitch('C', 3),
+  makePitch('F', 3),
+  makePitch('C', 4),
+];
+
+const WHITE_LANDMARK_SHORT: Record<Letter, string> = {
+  C: '2黑键最左白键 → C（Do）',
+  D: '2黑键正中间 → D（Re）',
+  E: '2黑键最右白键 → E（Mi）',
+  F: '3黑键最左白键 → F（Fa）',
+  G: '3黑键第1-2间 → G（Sol）',
+  A: '3黑键第2-3间 → A（La）',
+  B: '3黑键最右白键 → B（Si）',
+};
+
+function createInitialSession(
+  stageId: SightStageId,
+  mode: SessionMode,
+): SessionState<SightQuestion> {
+  return createSession<SightQuestion>({
+    exerciseId: stageId,
+    mode,
+    firstQuestion: generateSightQuestion(stageId),
+    showIntro: false,
+    nowMs: Date.now(),
+    totalQuestions: 10,
+  });
+}
 
 export function SightReadingPage(props: SightReadingPageProps) {
   const [mode, setMode] = useState<SessionMode>('10-quiz');
-  const [activeStageId, setActiveStageId] = useState<SightStageId | null>(null);
-  const [session, setSession] = useState<SessionState<SightQuestion> | null>(null);
+  const [activeStageId, setActiveStageId] = useState<SightStageId>(DEFAULT_STAGE_ID);
+  const [session, setSession] = useState<SessionState<SightQuestion>>(() =>
+    createInitialSession(DEFAULT_STAGE_ID, '10-quiz'),
+  );
+  const [stagePickerOpen, setStagePickerOpen] = useState<boolean>(false);
+  const [localShutter, setLocalShutter] = useState<number>(0);
   const [sprintRemainingSec, setSprintRemainingSec] = useState<number>(SPRINT_DURATION_SEC);
   const [phraseCursor, setPhraseCursor] = useState<number>(0);
   const [collectedMidis, setCollectedMidis] = useState<number[]>([]);
   const [showIntAnchor, setShowIntAnchor] = useState<boolean>(true);
+  const [peekLabels, setPeekLabels] = useState<boolean>(false);
+  const [comboSweep, setComboSweep] = useState<boolean>(false);
+  const [hintDotMidis, setHintDotMidis] = useState<number[]>([]);
   const [flashCorrect, setFlashCorrect] = useState<{ text: string; midis: number[] } | null>(null);
 
   // Refs prevent stale closures when multi-touch fires several onPress events within one frame.
-  const sessionRef = useRef<SessionState<SightQuestion> | null>(null);
+  const sessionRef = useRef<SessionState<SightQuestion>>(session);
   const phraseCursorRef = useRef<number>(0);
   const collectedMidisRef = useRef<number[]>([]);
   const hadWrongInQuestionRef = useRef<boolean>(false);
   const sprintEndsAtRef = useRef<number | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+  const sweepTimerRef = useRef<number | null>(null);
+  const hintDotTimerRef = useRef<number | null>(null);
 
   sessionRef.current = session;
 
@@ -59,6 +137,21 @@ export function SightReadingPage(props: SightReadingPageProps) {
       window.clearTimeout(flashTimerRef.current);
       flashTimerRef.current = null;
     }
+  };
+
+  const clearSweepTimer = () => {
+    if (sweepTimerRef.current !== null) {
+      window.clearTimeout(sweepTimerRef.current);
+      sweepTimerRef.current = null;
+    }
+  };
+
+  const clearHintDots = () => {
+    if (hintDotTimerRef.current !== null) {
+      window.clearTimeout(hintDotTimerRef.current);
+      hintDotTimerRef.current = null;
+    }
+    setHintDotMidis([]);
   };
 
   const triggerFlash = (text: string, midis: number[]) => {
@@ -70,36 +163,54 @@ export function SightReadingPage(props: SightReadingPageProps) {
     }, 520);
   };
 
+  const triggerComboSweep = () => {
+    clearSweepTimer();
+    setComboSweep(true);
+    sweepTimerRef.current = window.setTimeout(() => {
+      setComboSweep(false);
+      sweepTimerRef.current = null;
+    }, 760);
+  };
+
   const resetQuestionProgress = () => {
     phraseCursorRef.current = 0;
     collectedMidisRef.current = [];
     hadWrongInQuestionRef.current = false;
     setPhraseCursor(0);
     setCollectedMidis([]);
+    clearHintDots();
   };
 
   useEffect(() => {
     return () => {
       clearFlashTimer();
+      clearSweepTimer();
+      if (hintDotTimerRef.current !== null) {
+        window.clearTimeout(hintDotTimerRef.current);
+        hintDotTimerRef.current = null;
+      }
     };
   }, []);
 
   const finishSprintNow = () => {
     const cur = sessionRef.current;
-    if (!cur || cur.mode !== '60s-sprint' || cur.phase === 'round-summary') return;
+    if (cur.mode !== '60s-sprint' || cur.phase === 'round-summary') return;
     sprintEndsAtRef.current = null;
     setSprintRemainingSec(0);
     clearFlashTimer();
+    clearHintDots();
     setFlashCorrect(null);
+    audioEngine.playClearChime();
+    triggerComboSweep();
     const finished = reduceSession(cur, { type: 'FINISH_SPRINT' });
     sessionRef.current = finished;
     setSession((prev) =>
-      prev && prev.phase !== 'round-summary' ? reduceSession(prev, { type: 'FINISH_SPRINT' }) : prev,
+      prev.phase !== 'round-summary' ? reduceSession(prev, { type: 'FINISH_SPRINT' }) : prev,
     );
   };
 
   useEffect(() => {
-    if (!session || session.mode !== '60s-sprint') return;
+    if (session.mode !== '60s-sprint') return;
     if (session.phase !== 'active' && session.phase !== 'wrong-retry') return;
 
     if (sprintEndsAtRef.current === null) {
@@ -128,32 +239,33 @@ export function SightReadingPage(props: SightReadingPageProps) {
     return () => {
       window.clearInterval(timer);
     };
-  }, [session?.mode, session?.phase]);
+  }, [session.mode, session.phase]);
 
   const startStage = (
     stageId: SightStageId,
     overrideMode?: SessionMode,
-    forceSkipIntro = false,
+    options?: { keepPickerOpen?: boolean; withShutter?: boolean },
   ) => {
     const selectedMode = overrideMode ?? mode;
-    const firstQuestion = generateSightQuestion(stageId);
-    const showIntro = !forceSkipIntro && !props.prefs.seenIntroIds.includes(stageId);
     const now = Date.now();
 
     clearFlashTimer();
+    clearSweepTimer();
+    setComboSweep(false);
     setFlashCorrect(null);
+    setPeekLabels(false);
     resetQuestionProgress();
 
     const nextSession = createSession<SightQuestion>({
       exerciseId: stageId,
       mode: selectedMode,
-      firstQuestion,
-      showIntro,
+      firstQuestion: generateSightQuestion(stageId),
+      showIntro: false,
       nowMs: now,
       totalQuestions: 10,
     });
 
-    if (!showIntro && selectedMode === '60s-sprint') {
+    if (selectedMode === '60s-sprint') {
       sprintEndsAtRef.current = now + SPRINT_DURATION_SEC * 1000;
       setSprintRemainingSec(SPRINT_DURATION_SEC);
     } else {
@@ -164,41 +276,40 @@ export function SightReadingPage(props: SightReadingPageProps) {
     setActiveStageId(stageId);
     setSession(nextSession);
     sessionRef.current = nextSession;
+    if (!options?.keepPickerOpen) {
+      setStagePickerOpen(false);
+    }
+    if (options?.withShutter !== false) {
+      setLocalShutter((n) => n + 1);
+    }
   };
 
-  const handleBackToLauncher = () => {
-    clearFlashTimer();
-    sprintEndsAtRef.current = null;
-    setFlashCorrect(null);
-    resetQuestionProgress();
-    setActiveStageId(null);
-    setSession(null);
-    sessionRef.current = null;
-  };
-
-  const handleDismissIntro = () => {
-    const cur = sessionRef.current;
-    if (!cur || !activeStageId) return;
+  const handleSelectMode = (nextMode: SessionMode) => {
     audioEngine.unlock();
-    const now = Date.now();
-
-    if (!props.prefs.seenIntroIds.includes(activeStageId)) {
-      props.onUpdatePrefs({
-        seenIntroIds: [...props.prefs.seenIntroIds, activeStageId],
-      });
-    }
-
-    if (cur.mode === '60s-sprint') {
-      sprintEndsAtRef.current = now + SPRINT_DURATION_SEC * 1000;
-      setSprintRemainingSec(SPRINT_DURATION_SEC);
-    }
-
-    const updated = reduceSession(cur, { type: 'DISMISS_INTRO', nowMs: now });
-    setSession(updated);
-    sessionRef.current = updated;
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    setMode(nextMode);
+    startStage(activeStageId, nextMode, { keepPickerOpen: true, withShutter: false });
   };
 
-  const buildNextQuestion = (cur: SessionState<SightQuestion>, stageId: SightStageId): SightQuestion => {
+  const handleSelectStageFromPicker = (stageId: SightStageId) => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('cartridge');
+    triggerHaptic('tap');
+    startStage(stageId, mode, { keepPickerOpen: false, withShutter: true });
+  };
+
+  const handleStepStage = (delta: -1 | 1) => {
+    const idx = SIGHT_STAGES.findIndex((s) => s.id === activeStageId);
+    const nextIdx = (idx + delta + SIGHT_STAGES.length) % SIGHT_STAGES.length;
+    const nextStage = SIGHT_STAGES[nextIdx]!;
+    startStage(nextStage.id, mode, { keepPickerOpen: false, withShutter: true });
+  };
+
+  const buildNextQuestion = (
+    cur: SessionState<SightQuestion>,
+    stageId: SightStageId,
+  ): SightQuestion => {
     if (cur.isMistakePractice) {
       const nextIndex = cur.questionIndex + 1;
       const queued = cur.reviewQuestions[nextIndex];
@@ -219,6 +330,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
     const wasRetry = cur.phase === 'wrong-retry' || hadWrongInQuestionRef.current;
 
     resetQuestionProgress();
+    setPeekLabels(false);
     triggerFlash(flashText, flashMidis);
 
     const updated = wasRetry
@@ -226,12 +338,26 @@ export function SightReadingPage(props: SightReadingPageProps) {
       : reduceSession(cur, { type: 'ANSWER_CORRECT', nowMs: now, nextQuestion: nextQ });
     setSession(updated);
     sessionRef.current = updated;
+
+    const hitMilestone = !wasRetry && updated.streak > 0 && updated.streak % 5 === 0;
+    const finishedRound = updated.phase === 'round-summary';
+    if (hitMilestone || finishedRound) {
+      audioEngine.playClearChime();
+      triggerComboSweep();
+    }
   };
 
   const handleKeyPress = (midi: number) => {
     const cur = sessionRef.current;
-    if (!cur || !activeStageId) return;
-    if (cur.phase !== 'active' && cur.phase !== 'wrong-retry') return;
+    audioEngine.unlock();
+
+    // Keep the mechanical keybed playable even when picker or summary is open.
+    if (stagePickerOpen || (cur.phase !== 'active' && cur.phase !== 'wrong-retry')) {
+      audioEngine.playNote(midi, { durationSec: 0.72, velocity: 0.8, mechanicalClick: true });
+      triggerHaptic('tap');
+      return;
+    }
+
     if (
       cur.mode === '60s-sprint' &&
       (sprintEndsAtRef.current === null || Date.now() >= sprintEndsAtRef.current)
@@ -240,10 +366,9 @@ export function SightReadingPage(props: SightReadingPageProps) {
       return;
     }
 
-    audioEngine.unlock();
     const q = cur.currentQuestion;
-    const isDualRow =
-      Boolean(getSightStage(activeStageId).supportsDualRowToggle) && props.prefs.dualRowGrandStaff;
+    const stage = getSightStage(activeStageId);
+    const isDualRow = Boolean(stage.supportsDualRowToggle) && props.prefs.dualRowGrandStaff;
 
     const evalRes = evaluateSightKeyPress(q, midi, {
       dualRowGrandStaff: isDualRow,
@@ -252,16 +377,21 @@ export function SightReadingPage(props: SightReadingPageProps) {
     });
 
     if (evalRes.status === 'reference') {
-      audioEngine.playNote(q.anchorPitch?.midi ?? midi, { durationSec: 0.65, velocity: 0.72 });
+      audioEngine.playNote(q.anchorPitch?.midi ?? midi, {
+        durationSec: 0.72,
+        velocity: 0.8,
+        mechanicalClick: true,
+      });
       triggerHaptic('tap');
       return;
     }
 
     if (evalRes.status === 'wrong') {
-      audioEngine.playNote(midi, { durationSec: 0.35, velocity: 0.34 });
+      audioEngine.playNote(midi, { durationSec: 0.36, velocity: 0.36, mechanicalClick: true });
       triggerHaptic('error');
       hadWrongInQuestionRef.current = true;
       clearFlashTimer();
+      clearHintDots();
       setFlashCorrect(null);
 
       if (evalRes.feedback) {
@@ -278,8 +408,9 @@ export function SightReadingPage(props: SightReadingPageProps) {
     }
 
     if (evalRes.status === 'progress') {
-      audioEngine.playNote(midi, { durationSec: 0.55, velocity: 0.72 });
+      audioEngine.playNote(midi, { durationSec: 0.72, velocity: 0.8, mechanicalClick: true });
       triggerHaptic('tap');
+      clearHintDots();
 
       if (q.kind === 'phrase') {
         phraseCursorRef.current = evalRes.nextProgressIndex;
@@ -305,41 +436,36 @@ export function SightReadingPage(props: SightReadingPageProps) {
     // status === 'complete'
     triggerHaptic('success');
     if (q.kind === 'chord') {
-      audioEngine.playChord(q.targetMidis, { arpeggiateMs: 22, durationSec: 0.95, velocity: 0.75 });
+      audioEngine.playMechanicalClick('key');
+      audioEngine.playChord(q.targetMidis, { arpeggiateMs: 22, durationSec: 0.95, velocity: 0.76 });
       completeCurrentQuestion(
         cur,
         activeStageId,
-        `正确 · ${q.chordNameZh ?? q.chordSymbol ?? '三和弦'}`,
+        `命中 ${q.chordNameZh ?? q.chordSymbol ?? '三和弦'}`,
         q.targetMidis,
       );
     } else if (q.kind === 'interval' && q.interval) {
-      audioEngine.playNote(midi, { durationSec: 0.75, velocity: 0.76 });
+      audioEngine.playNote(midi, { durationSec: 0.72, velocity: 0.8, mechanicalClick: true });
       completeCurrentQuestion(
         cur,
         activeStageId,
-        `正确 · ${q.interval.nameZh}（${q.pitches[0]!.label} → ${q.pitches[1]!.label}）`,
+        `命中 ${q.interval.nameZh} (${q.pitches[0]!.label}→${q.pitches[1]!.label})`,
         [midi],
       );
     } else if (q.kind === 'phrase') {
-      audioEngine.playNote(midi, { durationSec: 0.75, velocity: 0.76 });
-      completeCurrentQuestion(cur, activeStageId, '正确 · 短乐句连弹完成', [midi]);
+      audioEngine.playNote(midi, { durationSec: 0.72, velocity: 0.8, mechanicalClick: true });
+      completeCurrentQuestion(cur, activeStageId, '短乐句连弹完成', [midi]);
     } else {
       const target = q.pitches[0]!;
       const soundMidi =
         q.kind === 'single-note' && q.staffMode === 'grand' && !isDualRow ? target.midi : midi;
-      audioEngine.playNote(soundMidi, { durationSec: 0.7, velocity: 0.76 });
-      completeCurrentQuestion(
-        cur,
-        activeStageId,
-        `正确 · ${target.label}（${target.solfegeLabel}）`,
-        [midi],
-      );
+      audioEngine.playNote(soundMidi, { durationSec: 0.72, velocity: 0.8, mechanicalClick: true });
+      completeCurrentQuestion(cur, activeStageId, `命中 ${target.name}`, [midi]);
     }
   };
 
   const handleIntervalChoice = (intervalId: string) => {
     const cur = sessionRef.current;
-    if (!cur || !activeStageId) return;
     if (cur.phase !== 'active' && cur.phase !== 'wrong-retry') return;
     if (
       cur.mode === '60s-sprint' &&
@@ -362,13 +488,14 @@ export function SightReadingPage(props: SightReadingPageProps) {
       completeCurrentQuestion(
         cur,
         activeStageId,
-        `正确 · ${q.interval.nameZh}（${q.pitches[0]!.label} → ${q.pitches[1]!.label}）`,
+        `命中 ${q.interval.nameZh} (${q.pitches[0]!.label}→${q.pitches[1]!.label})`,
         [q.pitches[1]!.midi],
       );
     } else if (res.feedback) {
       triggerHaptic('error');
       hadWrongInQuestionRef.current = true;
       clearFlashTimer();
+      clearHintDots();
       setFlashCorrect(null);
       const updated = reduceSession(cur, {
         type: 'ANSWER_WRONG',
@@ -383,311 +510,93 @@ export function SightReadingPage(props: SightReadingPageProps) {
 
   const handleStartMistakeReview = () => {
     const cur = sessionRef.current;
-    if (!cur || cur.retryQueue.length === 0) return;
+    if (cur.retryQueue.length === 0) return;
     audioEngine.unlock();
+    audioEngine.playMechanicalClick('cartridge');
+    triggerHaptic('tap');
     clearFlashTimer();
+    clearSweepTimer();
+    setComboSweep(false);
     setFlashCorrect(null);
+    setStagePickerOpen(false);
     resetQuestionProgress();
     sprintEndsAtRef.current = null;
     const updated = reduceSession(cur, { type: 'START_MISTAKE_REVIEW', nowMs: Date.now() });
     setSession(updated);
     sessionRef.current = updated;
+    setLocalShutter((n) => n + 1);
   };
 
-  const handleToggleModeInIntro = (nextMode: SessionMode) => {
-    setMode(nextMode);
-    if (activeStageId && session?.phase === 'intro-card') {
-      startStage(activeStageId, nextMode, false);
+  const handleBraunAction = () => {
+    const cur = sessionRef.current;
+    if (cur.phase === 'round-summary') {
+      startStage(activeStageId, mode, { keepPickerOpen: false, withShutter: true });
+      return;
     }
+    if (stagePickerOpen) {
+      setStagePickerOpen(false);
+    }
+
+    const q = cur.currentQuestion;
+    const stage = getSightStage(activeStageId);
+    const isDualRow = Boolean(stage.supportsDualRowToggle) && props.prefs.dualRowGrandStaff;
+    const startMidi =
+      stage.id === 'L7' ? (q.clef === 'bass' ? 48 : 60) : stage.keyboardStartMidi;
+
+    let dotMidis: number[] = [];
+    if (q.kind === 'interval' && q.anchorPitch && q.pitches[1]) {
+      audioEngine.playNote(q.anchorPitch.midi, { durationSec: 0.72, velocity: 0.8 });
+      dotMidis = [q.pitches[1].midi];
+    } else if (q.kind === 'phrase') {
+      const expected = q.pitches[phraseCursorRef.current] ?? q.pitches[0]!;
+      audioEngine.playNote(expected.midi, { durationSec: 0.72, velocity: 0.8 });
+      dotMidis = [expected.midi];
+    } else if (q.kind === 'chord') {
+      audioEngine.playChord(q.targetMidis, { arpeggiateMs: 45, durationSec: 0.9, velocity: 0.76 });
+      const remaining = q.targetMidis.filter((m) => !collectedMidisRef.current.includes(m));
+      dotMidis = remaining.length > 0 ? remaining : [...q.targetMidis];
+    } else if (q.kind === 'keyboard-warmup') {
+      const target = q.pitches[0]!;
+      audioEngine.playNote(target.midi, { durationSec: 0.72, velocity: 0.8 });
+      dotMidis = target.letter === 'C' ? [60, 72] : [target.midi];
+    } else {
+      const target = q.pitches[0]!;
+      audioEngine.playNote(target.midi, { durationSec: 0.72, velocity: 0.8 });
+      const visibleMidi =
+        q.staffMode === 'grand' && !isDualRow
+          ? mapMidiToVisibleKeyboard(target.midi, startMidi, stage.keyboardWhiteKeyCount, false)
+          : target.midi;
+      dotMidis = [visibleMidi];
+    }
+
+    clearHintDots();
+    setHintDotMidis(dotMidis);
+    hintDotTimerRef.current = window.setTimeout(() => {
+      setHintDotMidis([]);
+      hintDotTimerRef.current = null;
+    }, 2200);
   };
 
-  // --- Editorial Conservatory Curriculum Launcher ---
-  if (!activeStageId || !session) {
-    const basicStages = SIGHT_STAGES.filter((s) => s.group === 'basic');
-    const advancedStages = SIGHT_STAGES.filter((s) => s.group === 'advanced');
+  const handleCycleDisplayMode = () => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    const order: DisplayMode[] = ['both', 'letter', 'solfege'];
+    const next = order[(order.indexOf(props.prefs.displayMode) + 1) % order.length]!;
+    props.onUpdatePrefs({ displayMode: next });
+  };
 
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
-        <header class="page-masthead">
-          <div>
-            <div class="page-kicker">SIGHT READING</div>
-            <h1 class="page-title">识谱训练</h1>
-          </div>
-          <div class="segmented" role="tablist" aria-label="练习模式">
-            <button
-              type="button"
-              class={mode === '10-quiz' ? 'active' : ''}
-              data-testid="sight-mode-10"
-              onClick={() => setMode('10-quiz')}
-            >
-              10 题
-            </button>
-            <button
-              type="button"
-              class={mode === '60s-sprint' ? 'active' : ''}
-              data-testid="sight-mode-60"
-              onClick={() => setMode('60s-sprint')}
-            >
-              60 秒
-            </button>
-          </div>
-        </header>
-
-        <section>
-          <div class="section-rule">
-            <h2 class="section-title">基础阶梯 · L0–L7</h2>
-            <span class="section-sub mono">08</span>
-          </div>
-          <div class="editorial-list">
-            {basicStages.map((stage) => (
-              <StageEditorialRow key={stage.id} stage={stage} onSelect={() => startStage(stage.id)} />
-            ))}
-          </div>
-        </section>
-
-        <section>
-          <div class="section-rule">
-            <h2 class="section-title">进阶组合 · 音程 / 乐句 / 三和弦</h2>
-            <span class="section-sub mono">03</span>
-          </div>
-          <div class="editorial-list">
-            {advancedStages.map((stage) => (
-              <StageEditorialRow key={stage.id} stage={stage} onSelect={() => startStage(stage.id)} />
-            ))}
-          </div>
-        </section>
-      </div>
-    );
-  }
+  const handleCycleHintLevel = () => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    const order: HintLevel[] = ['beginner', 'guided', 'bare'];
+    const next = order[(order.indexOf(props.prefs.hintLevel) + 1) % order.length]!;
+    setPeekLabels(next === 'beginner');
+    props.onUpdatePrefs({ hintLevel: next });
+  };
 
   const stage = getSightStage(activeStageId);
-
-  // --- Intro Card Phase ---
-  if (session.phase === 'intro-card') {
-    return (
-      <div class="drill-layout" style={{ gap: '20px' }}>
-        <div class="row-between">
-          <button type="button" class="ghost-btn" onClick={handleBackToLauncher}>
-            ‹ 关卡
-          </button>
-          <div class="segmented" role="tablist" aria-label="练习模式">
-            <button
-              type="button"
-              class={mode === '10-quiz' ? 'active' : ''}
-              data-testid="sight-mode-10"
-              onClick={() => handleToggleModeInIntro('10-quiz')}
-            >
-              10 题
-            </button>
-            <button
-              type="button"
-              class={mode === '60s-sprint' ? 'active' : ''}
-              data-testid="sight-mode-60"
-              onClick={() => handleToggleModeInIntro('60s-sprint')}
-            >
-              60 秒
-            </button>
-          </div>
-        </div>
-
-        <header class="page-masthead">
-          <div>
-            <div class="page-kicker">{stage.badge} · 练前说明</div>
-            <h1 class="page-title">{stage.title}</h1>
-          </div>
-        </header>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--ink)' }}>
-            {stage.introTitle}
-          </div>
-          <ol
-            style={{
-              margin: 0,
-              padding: 0,
-              listStyle: 'none',
-              display: 'flex',
-              flexDirection: 'column',
-              borderTop: '1px solid var(--rule)',
-            }}
-          >
-            {stage.introBullets.map((line, i) => (
-              <li
-                key={i}
-                style={{
-                  display: 'flex',
-                  alignItems: 'baseline',
-                  gap: '12px',
-                  padding: '11px 0',
-                  borderBottom: '1px solid var(--rule)',
-                  fontSize: '13px',
-                  lineHeight: 1.55,
-                  color: 'var(--ink-2)',
-                }}
-              >
-                <span class="mono tnum" style={{ fontSize: '11px', color: 'var(--ink-3)', flexShrink: 0 }}>
-                  {String(i + 1).padStart(2, '0')}
-                </span>
-                <span>{line}</span>
-              </li>
-            ))}
-          </ol>
-        </div>
-
-        <div class="thumb-dock row-wrap" style={{ paddingTop: '8px' }}>
-          <button
-            type="button"
-            class="primary-btn"
-            data-testid="sight-start-btn"
-            onClick={handleDismissIntro}
-            style={{ flex: 1 }}
-          >
-            开始练习
-          </button>
-          <button
-            type="button"
-            class="secondary-btn"
-            data-testid="sight-theory-link"
-            onClick={() => props.onOpenTheoryCard(stage.theoryCardId)}
-          >
-            完整乐理卡
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // --- Round Summary Phase ---
-  if (session.phase === 'round-summary') {
-    const totalAttempts = session.correctCount + session.wrongCount;
-    const accuracy =
-      totalAttempts === 0 ? 0 : Math.round((session.correctCount / totalAttempts) * 100);
-    const avgMs = averageReactionMs(session.reactionTimesMs);
-
-    return (
-      <div
-        class="drill-layout"
-        data-testid="sight-summary"
-        style={{ gap: '20px' }}
-      >
-        <header class="page-masthead">
-          <div>
-            <div class="page-kicker">
-              {stage.badge} · {session.mode === '60s-sprint' ? '60 秒' : `${session.totalQuestions} 题`}
-            </div>
-            <h1 class="page-title">
-              {session.isMistakePractice ? `${stage.title} · 错音重练` : `${stage.title} · 结算`}
-            </h1>
-          </div>
-        </header>
-
-        <div>
-          <div class="stat-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
-            <div class="stat-tile">
-              <div class="stat-val">{accuracy}%</div>
-              <div class="stat-lbl">正确率</div>
-            </div>
-            <div class="stat-tile">
-              <div class="stat-val">{session.correctCount}</div>
-              <div class="stat-lbl">一次答对</div>
-            </div>
-          </div>
-          <div
-            class="stat-grid"
-            style={{ gridTemplateColumns: 'repeat(2, 1fr)', borderTop: 'none' }}
-          >
-            <div class="stat-tile">
-              <div class="stat-val">{avgMs > 0 ? `${(avgMs / 1000).toFixed(2)}s` : '--'}</div>
-              <div class="stat-lbl">平均反应</div>
-            </div>
-            <div class="stat-tile">
-              <div class="stat-val">{session.bestStreak}</div>
-              <div class="stat-lbl">最高连对</div>
-            </div>
-          </div>
-        </div>
-
-        <section>
-          <div class="section-rule">
-            <h2 class="section-title">本局错音记录</h2>
-            <span class="section-sub mono tnum">
-              {String(session.mistakes.length).padStart(2, '0')}
-            </span>
-          </div>
-          {session.mistakes.length === 0 ? (
-            <div class="feedback-box correct" style={{ marginTop: '10px' }}>
-              本局无错音，保持稳定读谱节奏。
-            </div>
-          ) : (
-            <div class="editorial-list">
-              {session.mistakes.map((m) => (
-                <div
-                  key={m.key}
-                  class="row-between"
-                  style={{
-                    padding: '10px 2px',
-                    borderBottom: '1px solid var(--rule)',
-                    fontSize: '13px',
-                  }}
-                >
-                  <span style={{ fontWeight: 600, color: 'var(--ink)' }}>{m.label}</span>
-                  <div class="row-wrap" style={{ gap: '10px' }}>
-                    <span
-                      class="mono tnum"
-                      style={{ color: 'var(--err)', fontWeight: 600, fontSize: '12px' }}
-                    >
-                      错 {m.count} 次
-                    </span>
-                    <button
-                      type="button"
-                      class="ghost-btn"
-                      style={{ fontSize: '12px', minHeight: '28px', padding: '2px 0' }}
-                      onClick={() => props.onOpenTheoryCard(m.theoryCardId ?? stage.theoryCardId)}
-                    >
-                      看原理 ›
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <div class="thumb-dock" style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '6px' }}>
-          {session.retryQueue.length > 0 && (
-            <button
-              type="button"
-              class="primary-btn accent"
-              data-testid="sight-retry-mistakes"
-              onClick={handleStartMistakeReview}
-            >
-              重练本局错音（{session.retryQueue.length} 题）
-            </button>
-          )}
-          <div class="row-wrap">
-            <button
-              type="button"
-              class={session.retryQueue.length > 0 ? 'secondary-btn' : 'primary-btn'}
-              style={{ flex: 1 }}
-              onClick={() => startStage(stage.id, mode, true)}
-            >
-              再来一局
-            </button>
-            <button
-              type="button"
-              class="secondary-btn"
-              style={{ flex: 1 }}
-              onClick={handleBackToLauncher}
-            >
-              返回关卡
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // --- Active & Wrong-Retry Phases ---
   const q = session.currentQuestion;
   const isDualRow = Boolean(stage.supportsDualRowToggle) && props.prefs.dualRowGrandStaff;
   const keyboardStartMidi =
@@ -700,7 +609,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
       q.keySignature === 'Bb' ||
       q.pitches.some((p) => p.accidental === -1));
 
-  // Compute keyboard highlights cleanly (also adapts immediately if user toggles L6 dual-row during wrong-retry).
+  // Compute keyboard highlights cleanly (adapts immediately if user toggles L1/L6 dual-row during wrong-retry).
   let highlightMidis: number[] | undefined;
   if (session.phase === 'wrong-retry' && session.wrongFeedback) {
     if (q.kind === 'single-note' && stage.supportsDualRowToggle) {
@@ -713,236 +622,556 @@ export function SightReadingPage(props: SightReadingPageProps) {
     } else {
       highlightMidis = session.wrongFeedback.highlightMidis;
     }
-  } else if (q.kind === 'interval' && q.anchorPitch && showIntAnchor && props.prefs.hintLevel !== 'bare') {
+  } else if (
+    session.phase === 'active' &&
+    q.kind === 'interval' &&
+    q.anchorPitch &&
+    showIntAnchor &&
+    props.prefs.hintLevel !== 'bare'
+  ) {
     highlightMidis = [q.anchorPitch.midi];
   }
 
   const correctMidis =
-    q.kind === 'chord' ? collectedMidis : flashCorrect ? flashCorrect.midis : undefined;
+    session.phase === 'round-summary'
+      ? undefined
+      : q.kind === 'chord'
+        ? collectedMidis
+        : flashCorrect
+          ? flashCorrect.midis
+          : undefined;
   const wrongMidis =
     session.phase === 'wrong-retry' && session.wrongFeedback?.wrongMidi !== undefined
       ? [session.wrongFeedback.wrongMidi]
       : undefined;
 
+  const labelsFaded =
+    props.prefs.hintLevel === 'beginner' &&
+    session.streak >= 2 &&
+    session.phase !== 'wrong-retry' &&
+    !peekLabels;
+
+  const deckRightLabel =
+    props.prefs.hintLevel === 'bare'
+      ? '键标: 关闭'
+      : props.prefs.hintLevel === 'guided'
+        ? '键标: 仅C4'
+        : labelsFaded
+          ? '键标: 自动淡出'
+          : '键标: 显示';
+
   const curNum = String(Math.min(session.questionIndex + 1, session.totalQuestions)).padStart(2, '0');
   const totNum = String(session.totalQuestions).padStart(2, '0');
   const progressText = session.isMistakePractice
-    ? `错音 ${curNum} / ${totNum}`
+    ? `错${curNum}/${totNum}`
     : session.mode === '60s-sprint'
-      ? `${sprintRemainingSec}s · ${session.correctCount}`
-      : `${curNum} / ${totNum}`;
+      ? `${sprintRemainingSec}s·${session.correctCount}`
+      : `${curNum}/${totNum}`;
+
+  const displayBtnLabel =
+    props.prefs.displayMode === 'both'
+      ? 'C·Do'
+      : props.prefs.displayMode === 'letter'
+        ? 'C'
+        : 'Do';
+
+  const hintBtnLabel =
+    props.prefs.hintLevel === 'bare'
+      ? '键标:关'
+      : props.prefs.hintLevel === 'guided'
+        ? '键标:C4'
+        : labelsFaded
+          ? '键标:淡'
+          : '键标:全';
+
+  const shutterKey = (props.shutterTick ?? 0) * 1000 + localShutter;
+
+  const totalAttempts = session.correctCount + session.wrongCount;
+  const accuracy =
+    totalAttempts === 0 ? 0 : Math.round((session.correctCount / totalAttempts) * 100);
+  const avgMs = averageReactionMs(session.reactionTimesMs);
 
   return (
-    <div class="drill-layout" style={{ gap: '12px' }}>
-      {/* Minimal Editorial Drill Bar */}
-      <div class="row-between">
-        <button type="button" class="ghost-btn" onClick={handleBackToLauncher}>
-          ‹ 关卡
-        </button>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'baseline',
-            gap: '6px',
-            minWidth: 0,
-            justifyContent: 'center',
-          }}
-        >
-          <span
-            class="mono"
-            style={{
-              fontSize: '11px',
-              fontWeight: 600,
-              color: 'var(--ink-3)',
-              letterSpacing: '0.04em',
-              flexShrink: 0,
-            }}
-          >
-            {stage.badge}
-          </span>
-          <span
-            style={{
-              fontSize: '14px',
-              fontWeight: 600,
-              color: 'var(--ink)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            {stage.title}
-          </span>
+    <>
+      {/* Zone 2: Stepped Dark Bezel + 1-Bit Reflective Sharp Memory LCD */}
+      <section class="pk-screen-well">
+        <div class="pk-bezel-bar">
+          <span>SHARP MEMORY LCD · 1-BIT</span>
+          <span>ZERO GLARE</span>
         </div>
-        <span
-          class="mono tnum"
-          style={{
-            fontSize: '12px',
-            fontWeight: 600,
-            color:
-              session.mode === '60s-sprint' && sprintRemainingSec <= 10
-                ? 'var(--accent)'
-                : 'var(--ink-2)',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {progressText}
-        </span>
-      </div>
 
-      {/* Stage-specific minimal hairline controls & streak */}
-      {(stage.supportsDualRowToggle || stage.id === 'INT' || session.streak >= 2) && (
-        <div class="row-between" style={{ minHeight: '28px' }}>
-          <div class="row-wrap" style={{ gap: '6px' }}>
-            {stage.supportsDualRowToggle && (
-              <button
-                type="button"
-                class={`chip ${props.prefs.dualRowGrandStaff ? 'active' : ''}`}
-                data-testid="sight-dual-toggle"
-                aria-label="切换单排音级与双排八度键盘"
-                style={{ minHeight: '30px', padding: '3px 10px' }}
-                onClick={() =>
-                  props.onUpdatePrefs({ dualRowGrandStaff: !props.prefs.dualRowGrandStaff })
-                }
-              >
-                {props.prefs.dualRowGrandStaff ? '双排八度' : '单排音级'}
-              </button>
-            )}
-            {stage.id === 'INT' && (
-              <>
-                <button
-                  type="button"
-                  class={`chip ${showIntAnchor ? 'active' : ''}`}
-                  style={{ minHeight: '30px', padding: '3px 10px' }}
-                  onClick={() => setShowIntAnchor((v) => !v)}
-                >
-                  {showIntAnchor ? '已标起始键' : '隐藏起始键'}
-                </button>
-                {q.anchorPitch && (
-                  <button
-                    type="button"
-                    class="chip"
-                    data-testid="sight-int-play-anchor"
-                    style={{ minHeight: '30px', padding: '3px 10px' }}
-                    onClick={() => {
-                      audioEngine.unlock();
-                      audioEngine.playNote(q.anchorPitch!.midi, { durationSec: 0.7, velocity: 0.74 });
-                      triggerHaptic('tap');
-                    }}
-                  >
-                    听起始音
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-          {session.streak >= 2 && (
-            <span
-              class="mono tnum"
-              style={{
-                fontSize: '12px',
-                fontWeight: 600,
-                color: 'var(--brass)',
-              }}
-            >
-              连对 {session.streak}
-            </span>
-          )}
-        </div>
-      )}
+        <div class="pk-lcd">
+          {shutterKey > 0 ? <div key={shutterKey} class="pk-lcd-shutter" /> : null}
 
-      {/* Open Archival Score Stage (full-bleed white band, zero shadow) */}
-      <div class="sheet-stage" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        {q.staffMode === 'none' ? (
-          <WarmupPrompt question={q} displayMode={props.prefs.displayMode} />
-        ) : (
-          <>
-            <QuestionSubHeader
-              question={q}
-              phraseCursor={phraseCursor}
-              collectedCount={collectedMidis.length}
-              hintLevel={props.prefs.hintLevel}
-            />
-            <StaffView
-              mode={q.staffMode}
-              notes={staffNotes}
-              keySignature={q.keySignature}
-              showAnchorGuides={
-                props.prefs.hintLevel !== 'bare' &&
-                (stage.id === 'L1' ||
-                  stage.id === 'L2' ||
-                  stage.id === 'L3' ||
-                  stage.id === 'L4' ||
-                  stage.id === 'L5' ||
-                  stage.id === 'L6')
-              }
-              arcBetween={
-                q.kind === 'interval'
-                  ? {
-                      fromIndex: 0,
-                      toIndex: 1,
-                      label: session.phase === 'wrong-retry' ? q.interval?.nameZh : '?',
-                    }
-                  : undefined
-              }
-              ariaLabel={`${stage.title}五线谱`}
-            />
-          </>
-        )}
-      </div>
-
-      {/* Interval name choices for INT (alternative to tapping target key) */}
-      {q.kind === 'interval' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-          <span style={{ fontSize: '12px', color: 'var(--ink-3)' }}>
-            按下方目标琴键，或直接选择音程名称
-          </span>
-          <div class="chip-row">
-            {BEGINNER_INTERVALS.map((iv) => (
-              <button
-                key={iv.id}
-                type="button"
-                class="chip"
-                data-testid={`sight-interval-${iv.id}`}
-                onClick={() => handleIntervalChoice(iv.id)}
-              >
-                {iv.nameZh}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Left-ruled Editorial Feedback Strip */}
-      {session.phase === 'wrong-retry' && session.wrongFeedback && (
-        <div class="feedback-box wrong" data-testid="sight-feedback">
-          <div>{session.wrongFeedback.message}</div>
-          <div class="row-between" style={{ marginTop: '2px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 600 }}>
-              请按下高亮提示的正确琴键继续
-            </span>
+          {/* 1-Bit LCD Top Status Bar */}
+          <div class="lcd-statusbar">
             <button
               type="button"
-              class="ghost-btn"
-              data-testid="sight-theory-link"
-              style={{ fontSize: '12px', minHeight: '28px', padding: '2px 0', color: 'var(--err)' }}
-              onClick={() =>
-                props.onOpenTheoryCard(session.wrongFeedback?.theoryCardId ?? stage.theoryCardId)
-              }
+              class="lcd-inv-tag"
+              data-testid="sight-stage-picker-btn"
+              aria-expanded={stagePickerOpen}
+              onClick={() => {
+                audioEngine.unlock();
+                audioEngine.playMechanicalClick('switch');
+                triggerHaptic('tap');
+                setStagePickerOpen((v) => !v);
+              }}
+              style={{ maxWidth: '58%', overflow: 'hidden', textOverflow: 'ellipsis' }}
             >
-              看原理 ›
+              <span>
+                01 识谱 · {stage.badge} {STAGE_SHORT_TITLE[stage.id]} {stagePickerOpen ? '▴' : '▾'}
+              </span>
             </button>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+              <span
+                class={`mono tnum ${session.mode === '60s-sprint' && sprintRemainingSec <= 10 ? 'lcd-inv-tag' : ''}`}
+                style={{ fontSize: '10.5px', fontWeight: 800 }}
+              >
+                {progressText}
+              </span>
+              <button
+                type="button"
+                class="lcd-btn"
+                data-testid="toggle-display-mode"
+                aria-label="切换音名唱名显示"
+                style={{ minHeight: '22px', padding: '1px 5px', fontSize: '10px' }}
+                onClick={handleCycleDisplayMode}
+              >
+                {displayBtnLabel}
+              </button>
+              <button
+                type="button"
+                class="lcd-btn"
+                data-testid="sight-theory-link"
+                aria-label="打开乐理原理卡"
+                style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
+                onClick={() => {
+                  audioEngine.unlock();
+                  audioEngine.playMechanicalClick('switch');
+                  props.onOpenTheoryCard(session.wrongFeedback?.theoryCardId ?? stage.theoryCardId);
+                }}
+              >
+                ?
+              </button>
+            </div>
           </div>
-        </div>
-      )}
 
-      {session.phase === 'active' && flashCorrect && (
-        <div class="feedback-box correct" data-testid="sight-feedback">
-          {flashCorrect.text}
-        </div>
-      )}
+          {/* LCD Body: Stage Picker Overlay | Round Summary | Active Playable Drill */}
+          {stagePickerOpen ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
+              <div class="row-between" style={{ gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <span class="mono" style={{ fontSize: '10px', fontWeight: 800 }}>
+                    模式
+                  </span>
+                  <button
+                    type="button"
+                    class={`lcd-btn ${mode === '10-quiz' ? 'active' : ''}`}
+                    data-testid="sight-mode-10"
+                    style={{ minHeight: '22px', padding: '1px 7px', fontSize: '10.5px' }}
+                    onClick={() => handleSelectMode('10-quiz')}
+                  >
+                    10题
+                  </button>
+                  <button
+                    type="button"
+                    class={`lcd-btn ${mode === '60s-sprint' ? 'active' : ''}`}
+                    data-testid="sight-mode-60"
+                    style={{ minHeight: '22px', padding: '1px 7px', fontSize: '10.5px' }}
+                    onClick={() => handleSelectMode('60s-sprint')}
+                  >
+                    60s
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  class="lcd-btn"
+                  style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
+                  onClick={() => setStagePickerOpen(false)}
+                >
+                  ✕ 关闭
+                </button>
+              </div>
 
-      {/* Tactile Piano Keyboard docked cleanly at bottom (zero card wrapper) */}
-      <div class="thumb-dock" style={{ paddingTop: '4px' }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, 1fr)',
+                  gap: '4px',
+                }}
+              >
+                {SIGHT_STAGES.map((s) => {
+                  const isActive = s.id === activeStageId;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      class={`lcd-btn ${isActive ? 'active' : ''}`}
+                      data-testid={`sight-stage-${s.id}`}
+                      style={{
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        justifyContent: 'center',
+                        gap: '1px',
+                        padding: '4px 6px',
+                        minHeight: '38px',
+                        textAlign: 'left',
+                      }}
+                      onClick={() => handleSelectStageFromPicker(s.id)}
+                    >
+                      <span
+                        class="mono"
+                        style={{ fontSize: '9.5px', fontWeight: 800, opacity: isActive ? 0.9 : 0.72 }}
+                      >
+                        {s.badge}
+                      </span>
+                      <span style={{ fontSize: '10.5px', fontWeight: 800, lineHeight: 1.1 }}>
+                        {STAGE_SHORT_TITLE[s.id]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : session.phase === 'round-summary' ? (
+            <div
+              data-testid="sight-summary"
+              style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}
+            >
+              <div class="row-between">
+                <span class="mono" style={{ fontSize: '11px', fontWeight: 800 }}>
+                  {session.isMistakePractice ? '错音重练完成' : 'ROUND CLEAR · 本局结算'}
+                </span>
+                <span class="mono tnum" style={{ fontSize: '10px', fontWeight: 700 }}>
+                  {session.mode === '60s-sprint' ? '60s 冲刺' : `${session.totalQuestions} 题`}
+                </span>
+              </div>
+
+              <div
+                class="lcd-dither-box"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, 1fr)',
+                  gap: '6px',
+                  textAlign: 'center',
+                }}
+              >
+                <div>
+                  <div class="mono tnum" style={{ fontSize: '20px', fontWeight: 900, lineHeight: 1.1 }}>
+                    {accuracy}%
+                  </div>
+                  <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
+                    正确率
+                  </div>
+                </div>
+                <div>
+                  <div class="mono tnum" style={{ fontSize: '20px', fontWeight: 900, lineHeight: 1.1 }}>
+                    {avgMs > 0 ? `${avgMs}ms` : '--'}
+                  </div>
+                  <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
+                    均速ms
+                  </div>
+                </div>
+                <div>
+                  <div class="mono tnum" style={{ fontSize: '20px', fontWeight: 900, lineHeight: 1.1 }}>
+                    ×{session.bestStreak}
+                  </div>
+                  <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
+                    最高连击
+                  </div>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  flex: 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                  maxHeight: '78px',
+                  overflowY: 'auto',
+                }}
+              >
+                {session.mistakes.length === 0 ? (
+                  <div
+                    class="mono"
+                    style={{ fontSize: '11px', fontWeight: 800, textAlign: 'center', padding: '10px 0' }}
+                  >
+                    ★ 全对通关 · 本局零错音
+                  </div>
+                ) : (
+                  session.mistakes.map((m) => (
+                    <div
+                      key={m.key}
+                      class="row-between"
+                      style={{
+                        borderBottom: '1px dashed var(--lcd-mid)',
+                        paddingBottom: '2px',
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {m.label}
+                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                        <span class="mono tnum">×{m.count}</span>
+                        <button
+                          type="button"
+                          class="lcd-btn"
+                          style={{ minHeight: '19px', padding: '0 4px', fontSize: '9.5px' }}
+                          onClick={() => props.onOpenTheoryCard(m.theoryCardId ?? stage.theoryCardId)}
+                        >
+                          原理
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div class="lcd-footer" style={{ paddingTop: '6px' }}>
+                {session.retryQueue.length > 0 && (
+                  <button
+                    type="button"
+                    class="lcd-btn active"
+                    data-testid="sight-retry-mistakes"
+                    style={{ flex: 1 }}
+                    onClick={handleStartMistakeReview}
+                  >
+                    重练错音 ({session.retryQueue.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  class={`lcd-btn ${session.retryQueue.length > 0 ? '' : 'active'}`}
+                  style={{ flex: 1 }}
+                  onClick={() => startStage(stage.id, mode, { withShutter: true })}
+                >
+                  再来一局
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Compact 1-Line LCD Micro-HUD */}
+              <div class="row-between" style={{ minHeight: '22px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
+                  {stage.supportsDualRowToggle && (
+                    <button
+                      type="button"
+                      class={`lcd-btn ${props.prefs.dualRowGrandStaff ? 'active' : ''}`}
+                      data-testid="sight-dual-toggle"
+                      aria-label="切换单排音级与双排八度键盘"
+                      style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
+                      onClick={() => {
+                        audioEngine.unlock();
+                        audioEngine.playMechanicalClick('switch');
+                        props.onUpdatePrefs({ dualRowGrandStaff: !props.prefs.dualRowGrandStaff });
+                      }}
+                    >
+                      {props.prefs.dualRowGrandStaff ? '双排八度' : '单排音级'}
+                    </button>
+                  )}
+
+                  {stage.id === 'INT' && q.anchorPitch && (
+                    <>
+                      <span class="mono" style={{ fontSize: '10.5px', fontWeight: 800 }}>
+                        起始 {q.anchorPitch.label}({q.anchorPitch.solfegeLabel})
+                      </span>
+                      <button
+                        type="button"
+                        class={`lcd-btn ${showIntAnchor ? 'active' : ''}`}
+                        style={{ minHeight: '21px', padding: '0 5px', fontSize: '9.5px' }}
+                        onClick={() => setShowIntAnchor((v) => !v)}
+                      >
+                        标键
+                      </button>
+                    </>
+                  )}
+
+                  {stage.id === 'L7' && (
+                    <span class="mono" style={{ fontSize: '10.5px', fontWeight: 800 }}>
+                      {formatKeySigBadge(q.keySignature)}
+                    </span>
+                  )}
+
+                  {stage.id === 'PHR' && (
+                    <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 800 }}>
+                      连弹 {phraseCursor}/{q.pitches.length}
+                    </span>
+                  )}
+
+                  {stage.id === 'CHD' && (
+                    <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 800 }}>
+                      三和弦 {collectedMidis.length}/3
+                    </span>
+                  )}
+
+                  {STAGE_RANGE_HINT[stage.id] && (
+                    <span
+                      class="mono"
+                      style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}
+                    >
+                      {STAGE_RANGE_HINT[stage.id]}
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  class={`lcd-btn ${props.prefs.hintLevel === 'bare' ? '' : 'active'}`}
+                  data-testid="toggle-hint-level"
+                  aria-label="切换琴键标注等级"
+                  style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px', flexShrink: 0 }}
+                  onClick={handleCycleHintLevel}
+                >
+                  {hintBtnLabel}
+                </button>
+              </div>
+
+              {/* Main 1-Bit Visual Stage */}
+              <div
+                style={{
+                  flex: 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
+                  gap: '6px',
+                }}
+              >
+                {q.staffMode === 'none' ? (
+                  <WarmupLcdPrompt question={q} displayMode={props.prefs.displayMode} />
+                ) : (
+                  <StaffView
+                    mode={q.staffMode}
+                    notes={staffNotes}
+                    keySignature={q.keySignature}
+                    showAnchorGuides={
+                      props.prefs.hintLevel !== 'bare' &&
+                      (stage.id === 'L1' ||
+                        stage.id === 'L2' ||
+                        stage.id === 'L3' ||
+                        stage.id === 'L4' ||
+                        stage.id === 'L5' ||
+                        stage.id === 'L6')
+                    }
+                    arcBetween={
+                      q.kind === 'interval'
+                        ? {
+                            fromIndex: 0,
+                            toIndex: 1,
+                            label: session.phase === 'wrong-retry' ? q.interval?.nameZh : '?',
+                          }
+                        : undefined
+                    }
+                    ariaLabel={`${stage.title}五线谱`}
+                  />
+                )}
+
+                {/* Compact 1-bit interval choices inside LCD for INT */}
+                {q.kind === 'interval' && (
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, 1fr)',
+                      gap: '4px',
+                    }}
+                  >
+                    {BEGINNER_INTERVALS.map((iv) => (
+                      <button
+                        key={iv.id}
+                        type="button"
+                        class="lcd-btn"
+                        data-testid={`sight-interval-${iv.id}`}
+                        style={{ minHeight: '24px', padding: '1px 4px', fontSize: '10.5px' }}
+                        onClick={() => handleIntervalChoice(iv.id)}
+                      >
+                        {iv.nameZh}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Concise 1-Line 1-Bit Micro-Feedback Footer */}
+              <div class="lcd-footer" data-testid="sight-feedback">
+                {session.phase === 'wrong-retry' && session.wrongFeedback ? (
+                  <>
+                    <span
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        minWidth: 0,
+                      }}
+                    >
+                      ✕ {formatCompactWrongHint(q, session.wrongFeedback, phraseCursor)}
+                    </span>
+                    <button
+                      type="button"
+                      class="lcd-btn"
+                      style={{ minHeight: '20px', padding: '0 5px', fontSize: '10px', flexShrink: 0 }}
+                      onClick={() =>
+                        props.onOpenTheoryCard(session.wrongFeedback?.theoryCardId ?? stage.theoryCardId)
+                      }
+                    >
+                      ? 原理
+                    </button>
+                  </>
+                ) : flashCorrect ? (
+                  <>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      ✓ {flashCorrect.text}
+                    </span>
+                    <span class="mono" style={{ fontSize: '10px', flexShrink: 0 }}>
+                      {labelsFaded ? '连中2次自动淡标' : `×${session.streak}`}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      style={{
+                        color: 'var(--lcd-mid)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {hintDotMidis.length > 0
+                        ? '提示音已响 · 橙点标示目标键'
+                        : labelsFaded
+                          ? `连中${session.streak}次 · 键标自动淡出`
+                          : getIdlePromptLine(q)}
+                    </span>
+                    <span class="mono tnum" style={{ fontSize: '10px', flexShrink: 0 }}>
+                      {session.mode === '60s-sprint' ? `对${session.correctCount}` : `连×${session.streak}`}
+                    </span>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* Zone 3: Braun ET66 Tactile Function Strip */}
+      <BraunControlStrip
+        combo={session.streak}
+        comboSweep={comboSweep}
+        rockerLabel="关卡 − / +"
+        onRockerMinus={() => handleStepStage(-1)}
+        onRockerPlus={() => handleStepStage(1)}
+        actionLabel={session.phase === 'round-summary' ? '再来一局' : '提示音'}
+        actionTestId="sight-hint-action"
+        onAction={handleBraunAction}
+        muted={props.prefs.muted}
+        onToggleMute={() => props.onUpdatePrefs({ muted: !props.prefs.muted })}
+      />
+
+      {/* Zone 4: Recessed Mechanical Keybed */}
+      <LowerHardwareDeck leftLabel="MOD-A · MECHANICAL KEYBED" rightLabel={deckRightLabel}>
         <PianoKeyboard
           mode={isDualRow ? 'dual-row' : 'single-octave'}
           startMidi={keyboardStartMidi}
@@ -950,127 +1179,154 @@ export function SightReadingPage(props: SightReadingPageProps) {
           preferFlat={preferFlatKeyboard}
           displayMode={props.prefs.displayMode}
           hintLevel={props.prefs.hintLevel}
+          labelsFaded={labelsFaded}
           showBlackGroupGuides={stage.showBlackGroupGuides}
           highlightMidis={highlightMidis}
           correctMidis={correctMidis}
           wrongMidis={wrongMidis}
+          dotMidis={hintDotMidis}
           onPress={(midi) => handleKeyPress(midi)}
         />
-      </div>
-    </div>
+      </LowerHardwareDeck>
+    </>
   );
 }
 
-function StageEditorialRow(props: { stage: SightStageConfig; onSelect: () => void }) {
-  const { stage } = props;
-  return (
-    <button
-      type="button"
-      class="editorial-row"
-      data-testid={`sight-stage-${stage.id}`}
-      onClick={props.onSelect}
-    >
-      <span class="editorial-idx">{stage.badge}</span>
-      <span class="editorial-row-main">
-        <span class="editorial-row-title">{stage.title}</span>
-        <span class="editorial-row-sub">{stage.subtitle}</span>
-      </span>
-      <span class="editorial-row-meta" aria-hidden="true">
-        ›
-      </span>
-    </button>
-  );
-}
-
-function WarmupPrompt(props: {
+function WarmupLcdPrompt(props: {
   question: SightQuestion;
   displayMode: UserPreferences['displayMode'];
 }) {
   const target = props.question.pitches[0]!;
   const lbl = formatPitchLabel(target, props.displayMode);
   return (
-    <div style={{ textAlign: 'center', padding: '18px 6px 20px' }}>
-      <div style={{ fontSize: '12px', color: 'var(--ink-3)', marginBottom: '10px' }}>
-        在下方白键上定位目标音
-      </div>
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'center', gap: '12px' }}>
+    <div
+      class="lcd-dither-box"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '18px 10px',
+        gap: '4px',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'center', gap: '10px' }}>
         <span
-          class="serif"
+          class="mono"
           style={{
-            fontSize: '56px',
-            fontWeight: 700,
-            lineHeight: 1.05,
-            letterSpacing: '-0.02em',
-            color: 'var(--ink)',
+            fontSize: '54px',
+            fontWeight: 900,
+            lineHeight: 1,
+            letterSpacing: '-0.03em',
           }}
         >
           {lbl.primary}
         </span>
         {lbl.secondary && (
-          <span style={{ fontSize: '20px', fontWeight: 500, color: 'var(--ink-2)' }}>
+          <span
+            class="mono"
+            style={{
+              fontSize: '20px',
+              fontWeight: 800,
+              color: 'var(--lcd-mid)',
+            }}
+          >
             {lbl.secondary}
           </span>
         )}
       </div>
+      <span class="mono" style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
+        2黑键左 C · 3黑键左 F
+      </span>
     </div>
   );
 }
 
-function QuestionSubHeader(props: {
-  question: SightQuestion;
-  phraseCursor: number;
-  collectedCount: number;
-  hintLevel: UserPreferences['hintLevel'];
-}) {
-  const { question } = props;
+function formatKeySigBadge(keySig?: KeySignatureId): string {
+  if (!keySig || keySig === 'C') return 'C大调 · 临时记号';
+  const info = KEY_SIGNATURES[keySig];
+  const marks = info.accidentals.map((a) => `${a.letter}${a.accidental === 1 ? '#' : 'b'}`).join(' ');
+  return `${info.nameZh} · ${marks}`;
+}
 
-  if (question.stageId === 'L7') {
-    const keyName =
-      question.keySignature && question.keySignature !== 'C'
-        ? KEY_SIGNATURES[question.keySignature].nameZh
-        : 'C 大调（看临时记号）';
-    return (
-      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
-        <span>调号 · {keyName}</span>
-        {props.hintLevel === 'beginner' && question.promptHint && (
-          <span style={{ color: 'var(--brass)', fontWeight: 600 }}>{question.promptHint}</span>
-        )}
-      </div>
-    );
+function getIdlePromptLine(q: SightQuestion): string {
+  switch (q.kind) {
+    case 'keyboard-warmup':
+      return '借黑键分组定位下方白键';
+    case 'interval':
+      return '按目标琴键或点选音程名';
+    case 'phrase':
+      return '跟随方框光标逐音连弹';
+    case 'chord':
+      return '同按或依次收集 3 个和弦音';
+    case 'single-note':
+      return q.promptHint ?? '看谱按下方对应琴键';
+  }
+}
+
+function formatShortAnchorStep(pitch: Pitch, clef: Clef): string {
+  const natural = makePitch(pitch.letter, pitch.octave, 0);
+  const anchors = clef === 'treble' ? TREBLE_SHORT_ANCHORS : BASS_SHORT_ANCHORS;
+  let closest = anchors[0]!;
+  let bestDist = Math.abs(natural.diatonicStep - closest.diatonicStep);
+  for (const a of anchors) {
+    const d = Math.abs(natural.diatonicStep - a.diatonicStep);
+    if (d < bestDist) {
+      bestDist = d;
+      closest = a;
+    }
+  }
+  const diff = natural.diatonicStep - closest.diatonicStep;
+  const accWord = pitch.accidental === 1 ? '升半音' : pitch.accidental === -1 ? '降半音' : '';
+  if (diff === 0) {
+    return accWord
+      ? `${closest.name} 锚点${accWord} → ${pitch.name}`
+      : `锚点音 ${pitch.name}（${pitch.solfegeLabel}）`;
+  }
+  const dir = diff > 0 ? '往上' : '往下';
+  const steps = Math.abs(diff);
+  return `${closest.name} 锚点${dir} ${steps} 步${accWord} → ${pitch.name}`;
+}
+
+function formatCompactWrongHint(
+  q: SightQuestion,
+  feedback: WrongFeedback,
+  phraseCursor: number,
+): string {
+  if (q.kind === 'keyboard-warmup') {
+    const target = q.pitches[0]!;
+    return WHITE_LANDMARK_SHORT[target.letter];
   }
 
-  if (question.kind === 'phrase') {
-    return (
-      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
-        <span>跟随高亮音符逐个连弹</span>
-        <span class="mono tnum" style={{ fontWeight: 600, color: 'var(--accent)' }}>
-          {props.phraseCursor} / {question.pitches.length}
-        </span>
-      </div>
-    );
+  if (q.kind === 'interval' && q.pitches.length >= 2 && q.interval) {
+    const [anchor, target] = q.pitches;
+    return `${anchor!.label} 往上 ${q.interval.nameZh} → ${target!.name}`;
   }
 
-  if (question.kind === 'chord') {
-    return (
-      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
-        <span>多指同按或依次点按 3 个和弦音</span>
-        <span class="mono tnum" style={{ fontWeight: 600, color: 'var(--ok)' }}>
-          {props.collectedCount} / 3
-        </span>
-      </div>
-    );
+  if (q.kind === 'phrase') {
+    const target = q.pitches[phraseCursor] ?? q.pitches[0]!;
+    return `第${phraseCursor + 1}音 · ${formatShortAnchorStep(target, q.clef)}`;
   }
 
-  if (question.kind === 'interval' && question.anchorPitch) {
-    return (
-      <div class="row-between" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
-        <span>起始音 · {question.anchorPitch.label}（{question.anchorPitch.solfegeLabel}）</span>
-        <span style={{ color: 'var(--ink-3)' }}>看跨度找第二音</span>
-      </div>
-    );
+  if (q.kind === 'chord') {
+    const names = q.pitches.map((p) => p.label).join('-');
+    return `${q.chordSymbol ?? '三和弦'} 组成音：${names}`;
   }
 
-  return null;
+  const target = q.pitches[0]!;
+  if (feedback.message.includes('八度不对')) {
+    return `八度不对 · ${q.clef === 'treble' ? '高音按上排' : '低音按下排'} → ${target.name}`;
+  }
+  if (q.keySignature && q.keySignature !== 'C') {
+    const keyAcc = accidentalInKey(target.letter, q.keySignature);
+    if (target.accidental === 0 && keyAcc !== 0) {
+      return `还原 ♮ 取消调号 → 白键 ${target.name}`;
+    }
+    if (target.accidental !== 0 && keyAcc === target.accidental) {
+      return `${KEY_SIGNATURES[q.keySignature].nameZh}调号 → ${target.name}（${target.solfegeLabel}）`;
+    }
+  }
+  return formatShortAnchorStep(target, q.clef);
 }
 
 function buildStaffNotes(

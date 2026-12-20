@@ -58,6 +58,7 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
   const runDemoAction = (action: TheoryDemoAction) => {
     clearTimers();
     audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
     triggerHaptic('tap');
     setActiveActionId(action.id);
     setLiveHint(action.hint);
@@ -106,7 +107,7 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
     clearTimers();
     audioEngine.unlock();
     triggerHaptic('tap');
-    audioEngine.playNote(midi, { durationSec: 0.75, velocity: 0.78 });
+    audioEngine.playNote(midi, { durationSec: 0.75, velocity: 0.78, mechanicalClick: true });
     setHighlightMidis([midi]);
     setActiveActionId(null);
     if (key.isBlack) {
@@ -119,8 +120,16 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
 
   const handleClose = () => {
     clearTimers();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
     props.onClose();
   };
+
+  const whiteKeyCount = card.keyboardWhiteCount ?? 8;
+  const keyboardMode = whiteKeyCount > 10 ? 'dual-row' : 'single-octave';
+  const preferFlat =
+    card.id === 'accidentals' ||
+    Boolean(card.staffPreview?.notes.some((n) => n.pitches.some((p) => p.accidental < 0)));
 
   return (
     <div
@@ -133,162 +142,207 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
       }}
     >
       <div class="modal-sheet">
-        <div
-          class="row-between"
-          style={{
-            alignItems: 'flex-start',
-            paddingBottom: '12px',
-            borderBottom: '1px solid var(--rule)',
-          }}
-        >
-          <div>
-            <div
-              class="mono tnum"
-              style={{ fontSize: '11px', letterSpacing: '0.1em', color: 'var(--ink-3)' }}
-            >
-              {lessonNumber}
-            </div>
-            <h3
-              class="serif"
-              style={{
-                margin: '4px 0 0',
-                fontSize: '20px',
-                fontWeight: 700,
-                lineHeight: 1.25,
-                color: 'var(--ink)',
-              }}
-            >
-              {card.title}
-            </h3>
-          </div>
+        {/* Dark Bezel Top Bar */}
+        <div class="pk-bezel-bar">
+          <span>THEORY CARTRIDGE · {lessonNumber}</span>
           <button
             type="button"
             aria-label="关闭弹窗"
             onClick={handleClose}
             style={{
-              width: '36px',
-              height: '36px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '22px',
+              color: 'var(--bezel-ink)',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '14px',
+              fontWeight: 800,
               lineHeight: 1,
-              color: 'var(--ink-2)',
-              flexShrink: 0,
+              padding: '2px 6px',
             }}
           >
             ×
           </button>
         </div>
 
-        <p style={{ margin: 0, fontSize: '13.5px', lineHeight: 1.65, color: 'var(--ink)' }}>
-          {card.summary}
-        </p>
-
-        <ul
-          style={{
-            margin: 0,
-            paddingLeft: '16px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '5px',
-            fontSize: '12.5px',
-            lineHeight: 1.55,
-            color: 'var(--ink-2)',
-          }}
-        >
-          {card.keyPoints.map((pt, idx) => (
-            <li key={idx}>{pt}</li>
-          ))}
-        </ul>
-
-        {card.staffPreview && (
-          <div class="sheet-stage" style={{ padding: '12px 18px' }}>
-            <StaffView
-              mode={card.staffPreview.mode}
-              timeSignature={card.staffPreview.timeSignature}
-              showAnchorGuides={card.staffPreview.showAnchorGuides}
-              notes={card.staffPreview.notes.map((n) => ({
-                ...n,
-                highlight:
-                  n.pitches.some((p) => highlightMidis.includes(p.midi)) && !n.isRest
-                    ? 'active'
-                    : 'default',
-              }))}
-              ariaLabel={`${card.title}五线谱示例`}
-            />
+        {/* 1-Bit Reflective LCD Sheet */}
+        <div class="modal-lcd-inner">
+          <div class="lcd-statusbar">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+              <span class="lcd-inv-tag">{card.badge}</span>
+              <h3
+                style={{
+                  margin: 0,
+                  fontSize: '14px',
+                  fontWeight: 800,
+                  lineHeight: 1.25,
+                  color: 'var(--lcd-ink)',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {card.title}
+              </h3>
+            </div>
+            <span class="mono tnum" style={{ fontSize: '10px', flexShrink: 0 }}>
+              {lessonNumber}
+            </span>
           </div>
-        )}
 
-        {card.solfegeRows && (
-          <div
+          <p
             style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
-              borderTop: '1px solid var(--rule)',
-              borderBottom: '1px solid var(--rule)',
+              margin: 0,
+              fontSize: '12px',
+              lineHeight: 1.55,
+              fontWeight: 600,
+              color: 'var(--lcd-ink)',
             }}
           >
-            {card.solfegeRows.map((row, idx) => {
-              const active = highlightMidis.includes(row.midi);
-              return (
-                <button
-                  key={row.letter}
-                  type="button"
-                  onClick={() => {
-                    clearTimers();
-                    audioEngine.unlock();
-                    triggerHaptic('tap');
-                    audioEngine.playNote(row.midi, { durationSec: 0.75, velocity: 0.78 });
-                    setHighlightMidis([row.midi]);
-                    setLiveHint(`${row.letter} = ${row.solfege}（简谱 ${row.jianpu}），位于${row.tip}。`);
-                  }}
-                  style={{
-                    borderLeft: idx > 0 ? '1px solid var(--rule)' : 'none',
-                    borderBottom: active ? '2px solid var(--accent)' : '2px solid transparent',
-                    background: active ? 'var(--accent-tint)' : 'var(--bg-surface)',
-                    padding: '8px 2px 6px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '2px',
-                  }}
-                >
-                  <span
-                    class="serif"
-                    style={{
-                      fontSize: '15px',
-                      fontWeight: 700,
-                      color: active ? 'var(--accent)' : 'var(--ink)',
-                    }}
-                  >
-                    {row.letter}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      color: active ? 'var(--accent)' : 'var(--ink-2)',
-                    }}
-                  >
-                    {row.solfege}
-                  </span>
-                  <span class="mono tnum" style={{ fontSize: '10px', color: 'var(--ink-3)' }}>
-                    {row.jianpu}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+            {card.summary}
+          </p>
 
-        {card.keyboardStartMidi !== undefined && (() => {
-          const whiteKeyCount = card.keyboardWhiteCount ?? 8;
-          const keyboardMode = whiteKeyCount > 10 ? 'dual-row' : 'single-octave';
-          const preferFlat =
-            card.id === 'accidentals' ||
-            Boolean(card.staffPreview?.notes.some((n) => n.pitches.some((p) => p.accidental < 0)));
-          return (
+          <ul
+            class="lcd-dither-box"
+            style={{
+              margin: 0,
+              padding: '7px 8px 7px 22px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px',
+              fontSize: '11.5px',
+              lineHeight: 1.45,
+              fontWeight: 600,
+              color: 'var(--lcd-ink)',
+            }}
+          >
+            {card.keyPoints.map((pt, idx) => (
+              <li key={idx}>{pt}</li>
+            ))}
+          </ul>
+
+          {card.staffPreview && (
+            <div
+              style={{
+                border: '1.5px solid var(--lcd-ink)',
+                borderRadius: '3px',
+                padding: '4px 6px',
+                background: 'var(--lcd-bg)',
+              }}
+            >
+              <StaffView
+                mode={card.staffPreview.mode}
+                timeSignature={card.staffPreview.timeSignature}
+                showAnchorGuides={card.staffPreview.showAnchorGuides}
+                notes={card.staffPreview.notes.map((n) => ({
+                  ...n,
+                  highlight:
+                    n.pitches.some((p) => highlightMidis.includes(p.midi)) && !n.isRest
+                      ? 'active'
+                      : 'default',
+                }))}
+                ariaLabel={`${card.title}五线谱示例`}
+              />
+            </div>
+          )}
+
+          {card.solfegeRows && (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+                gap: '3px',
+              }}
+            >
+              {card.solfegeRows.map((row) => {
+                const active = highlightMidis.includes(row.midi);
+                return (
+                  <button
+                    key={row.letter}
+                    type="button"
+                    class={`lcd-btn${active ? ' active' : ''}`}
+                    onClick={() => {
+                      clearTimers();
+                      audioEngine.unlock();
+                      triggerHaptic('tap');
+                      audioEngine.playNote(row.midi, {
+                        durationSec: 0.75,
+                        velocity: 0.78,
+                        mechanicalClick: true,
+                      });
+                      setHighlightMidis([row.midi]);
+                      setLiveHint(`${row.letter} = ${row.solfege}（简谱 ${row.jianpu}），位于${row.tip}。`);
+                    }}
+                    style={{
+                      flexDirection: 'column',
+                      minHeight: '46px',
+                      padding: '4px 2px',
+                      gap: '1px',
+                      lineHeight: 1.15,
+                    }}
+                  >
+                    <span class="mono" style={{ fontSize: '13px', fontWeight: 800 }}>
+                      {row.letter}
+                    </span>
+                    <span style={{ fontSize: '10px', fontWeight: 700 }}>{row.solfege}</span>
+                    <span class="mono tnum" style={{ fontSize: '9.5px', opacity: 0.78 }}>
+                      {row.jianpu}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div class="row-between">
+              <span class="mono" style={{ fontSize: '10.5px', fontWeight: 800 }}>
+                AUDIO DEMO · 声音示范
+              </span>
+              <span class="mono" style={{ fontSize: '10px', color: 'var(--lcd-mid)' }}>
+                TAP TO PLAY
+              </span>
+            </div>
+            <div class="row-wrap" style={{ gap: '5px' }}>
+              {card.demoActions.map((action) => (
+                <button
+                  key={action.id}
+                  type="button"
+                  class={`lcd-btn${activeActionId === action.id ? ' active' : ''}`}
+                  style={{ minHeight: '28px', padding: '2px 8px', fontSize: '11px' }}
+                  onClick={() => runDemoAction(action)}
+                >
+                  {activeActionId === action.id ? '▶ ' : ''}
+                  {action.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {liveHint && (
+            <div
+              class="lcd-footer"
+              style={{ marginTop: 0, fontSize: '11px', lineHeight: 1.4, fontWeight: 700 }}
+            >
+              <span>▸ {liveHint}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Optional Recessed Interactive Mechanical Keybed */}
+        {card.keyboardStartMidi !== undefined && (
+          <div
+            style={{
+              background: 'linear-gradient(180deg, #212429 0%, #15171b 100%)',
+              borderRadius: '8px',
+              padding: '6px 6px 8px',
+              border: '1px solid #0e1013',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '5px',
+            }}
+          >
+            <div class="pk-deck-bar">
+              <span>INTERACTIVE KEYBED</span>
+              <span>{keyboardMode === 'dual-row' ? 'DUAL C3-C5' : 'LIVE KEYS'}</span>
+            </div>
             <PianoKeyboard
               mode={keyboardMode}
               startMidi={card.keyboardStartMidi}
@@ -297,49 +351,24 @@ export function TheoryCardModal(props: TheoryCardModalProps) {
               displayMode={props.prefs.displayMode}
               hintLevel="beginner"
               showBlackGroupGuides={card.showBlackGroupGuides}
+              dotMidis={highlightMidis}
               highlightMidis={highlightMidis}
               onPress={handleKeyPress}
             />
-          );
-        })()}
-
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-            paddingTop: '12px',
-            borderTop: '1px solid var(--rule)',
-          }}
-        >
-          <div class="section-title">声音示范</div>
-          <div class="chip-row">
-            {card.demoActions.map((action) => (
-              <button
-                key={action.id}
-                type="button"
-                class={`chip${activeActionId === action.id ? ' active' : ''}`}
-                onClick={() => runDemoAction(action)}
-              >
-                {action.label}
-              </button>
-            ))}
           </div>
-        </div>
+        )}
 
-        {liveHint && <div class="feedback-box info">{liveHint}</div>}
-
-        <div style={{ paddingTop: '4px' }}>
-          <button
-            type="button"
-            class="primary-btn"
-            data-testid="theory-modal-close"
-            style={{ width: '100%' }}
-            onClick={handleClose}
-          >
-            返回练习
-          </button>
-        </div>
+        {/* Tactile Braun Burnt-Orange Return Button */}
+        <button
+          type="button"
+          class="pk-orange-btn"
+          data-testid="theory-modal-close"
+          style={{ width: '100%' }}
+          onClick={handleClose}
+        >
+          <span class="pk-orange-dot" aria-hidden="true" />
+          <span>返回掌机</span>
+        </button>
       </div>
     </div>
   );

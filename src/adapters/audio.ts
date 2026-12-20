@@ -21,13 +21,15 @@ export interface AudioEngine {
   setMuted(muted: boolean): void;
   isMuted(): boolean;
   getCurrentTime(): number;
-  playNote(midi: number, options?: { durationSec?: number; velocity?: number; whenSec?: number }): () => void;
+  playNote(midi: number, options?: { durationSec?: number; velocity?: number; whenSec?: number; mechanicalClick?: boolean }): () => void;
   playChord(
     midis: readonly number[],
     options?: { arpeggiateMs?: number; durationSec?: number; velocity?: number; whenSec?: number },
   ): () => void;
   playSequence(events: readonly SequenceEvent[]): () => void;
   playClick(accent: ClickAccent, whenSec?: number): void;
+  playMechanicalClick(kind?: 'key' | 'switch' | 'cartridge'): void;
+  playClearChime(): void;
   startMetronome(config: MetronomeConfig): () => void;
   loadSparseSamples(baseUrl?: string): Promise<boolean>;
 }
@@ -163,13 +165,17 @@ export class WebAudioPianoEngine implements AudioEngine {
 
   playNote(
     midi: number,
-    options?: { durationSec?: number; velocity?: number; whenSec?: number },
+    options?: { durationSec?: number; velocity?: number; whenSec?: number; mechanicalClick?: boolean },
   ): () => void {
     if (this.muted) return () => {};
     const ctx = this.ensureContext();
     if (!ctx) return () => {};
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
+    }
+
+    if (options?.mechanicalClick) {
+      this.playMechanicalClick('key');
     }
 
     const now = Math.max(ctx.currentTime + 0.004, options?.whenSec ?? ctx.currentTime + 0.005);
@@ -341,6 +347,49 @@ export class WebAudioPianoEngine implements AudioEngine {
     gain.connect(this.destinationNode(ctx));
     osc.start(t);
     osc.stop(t + 0.055);
+  }
+
+  playMechanicalClick(kind: 'key' | 'switch' | 'cartridge' = 'key'): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    const t = ctx.currentTime + 0.002;
+    const dest = this.destinationNode(ctx);
+
+    const pulse = (offsetSec: number, freq: number, amp: number, lenSec: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t + offsetSec);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.38, t + offsetSec + lenSec);
+      gain.gain.setValueAtTime(0.0001, t + offsetSec);
+      gain.gain.linearRampToValueAtTime(amp, t + offsetSec + 0.0015);
+      gain.gain.linearRampToValueAtTime(0, t + offsetSec + lenSec);
+      osc.connect(gain);
+      gain.connect(dest);
+      osc.start(t + offsetSec);
+      osc.stop(t + offsetSec + lenSec + 0.005);
+    };
+
+    if (kind === 'cartridge') {
+      pulse(0, 1700, 0.12, 0.014);
+      pulse(0.022, 2400, 0.14, 0.016);
+    } else if (kind === 'switch') {
+      pulse(0, 1950, 0.11, 0.012);
+    } else {
+      pulse(0, 2100, 0.055, 0.01);
+    }
+  }
+
+  playClearChime(): void {
+    if (this.muted) return;
+    const now = this.getCurrentTime() + 0.01;
+    // Classic crisp 2-note handheld clear chime (B5 -> E6).
+    this.playNote(83, { durationSec: 0.16, velocity: 0.55, whenSec: now });
+    this.playNote(88, { durationSec: 0.34, velocity: 0.62, whenSec: now + 0.1 });
   }
 
   startMetronome(config: MetronomeConfig): () => void {

@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { THEORY_CARDS, TheoryCardId } from '../../core/catalog/theoryCards';
 import {
   BEGINNER_CHORDS,
   BEGINNER_SCALES,
-  INVERSION_LABELS,
   InversionIndex,
   POP_PROGRESSIONS,
   getChordById,
@@ -12,16 +11,16 @@ import {
 import {
   MUSIC_SYMBOLS,
   MusicSymbolItem,
-  SYMBOL_CATEGORY_LABELS,
   SymbolCategory,
 } from '../../core/catalog/symbols';
 import { KeyRect } from '../../core/engraving/keyboardLayout';
-import { KEY_SIGNATURES } from '../../core/music/keys';
+import { CIRCLE_OF_FIFTHS_ORDER, KEY_SIGNATURES, KeySignatureId } from '../../core/music/keys';
 import { isBlackKeyMidi, pitchFromMidi } from '../../core/music/pitch';
 import { audioEngine } from '../../adapters/audio';
 import { triggerHaptic } from '../../adapters/haptics';
 import { UserPreferences } from '../../adapters/preferences';
 import { CircleOfFifthsView } from '../components/CircleOfFifthsView';
+import { BraunControlStrip, LowerHardwareDeck } from '../components/HandheldShell';
 import { PianoKeyboard } from '../components/PianoKeyboard';
 import { StaffView } from '../components/StaffView';
 
@@ -29,9 +28,11 @@ export interface TheoryToolboxPageProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onOpenTheoryCard?: (cardId: string) => void;
+  shutterTick?: number;
 }
 
 type SubToolId = 'cards' | 'scales' | 'chords' | 'symbols' | 'cof' | 'piano';
+type PianoViewMode = 'c3' | 'c4' | 'dual';
 
 interface RecordedNote {
   midi: number;
@@ -40,15 +41,35 @@ interface RecordedNote {
 }
 
 const SUB_TOOLS: readonly { id: SubToolId; label: string }[] = [
-  { id: 'cards', label: '乐理速查' },
-  { id: 'scales', label: '音阶指法' },
-  { id: 'chords', label: '和弦进行' },
-  { id: 'symbols', label: '记号速查' },
+  { id: 'cards', label: '卡片' },
+  { id: 'scales', label: '音阶' },
+  { id: 'chords', label: '和弦' },
+  { id: 'symbols', label: '记号' },
   { id: 'cof', label: '五度圈' },
-  { id: 'piano', label: '自由钢琴' },
+  { id: 'piano', label: '小琴' },
 ];
 
+const SCALE_SHORT_LABELS: Readonly<Record<string, string>> = {
+  'C-major': 'C',
+  'G-major': 'G',
+  'D-major': 'D',
+  'F-major': 'F',
+  'A-minor': 'Am',
+};
+
+const INVERSION_SHORT_LABELS: readonly string[] = ['原位', '一转', '二转'];
+
+const SYMBOL_SHORT_CATS: ReadonlyArray<{ id: 'all' | SymbolCategory; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'dynamics', label: '力度' },
+  { id: 'articulation', label: '奏法' },
+  { id: 'repeat-pedal', label: '反复' },
+];
+
+const PIANO_MODES: readonly PianoViewMode[] = ['c3', 'c4', 'dual'];
+
 function computeChordKeyboardStartMidi(midis: readonly number[]): number {
+  if (midis.length === 0) return 60;
   const minMidi = Math.min(...midis);
   const maxMidi = Math.max(...midis);
   if (minMidi >= 60 && maxMidi <= 72) return 60;
@@ -57,9 +78,159 @@ function computeChordKeyboardStartMidi(midis: readonly number[]): number {
 
 export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
   const [subTool, setSubTool] = useState<SubToolId>('cards');
+  const [lastLiveNote, setLastLiveNote] = useState<string>('READY');
+
+  // --- Cards state ---
+  const [selectedCardIdx, setSelectedCardIdx] = useState<number>(0);
   const [viewedCardIds, setViewedCardIds] = useState<TheoryCardId[]>([]);
 
-  const handleOpenCard = (cardId: TheoryCardId) => {
+  // --- Scales state ---
+  const [scaleIdx, setScaleIdx] = useState<number>(0);
+  const [hand, setHand] = useState<'right' | 'left'>('right');
+  const [speed, setSpeed] = useState<'slow' | 'medium'>('slow');
+  const [scalePlayingIdx, setScalePlayingIdx] = useState<number | null>(null);
+  const [isScalePlaying, setIsScalePlaying] = useState<boolean>(false);
+  const scaleTimersRef = useRef<number[]>([]);
+
+  // --- Chords & Progressions state ---
+  const [chordIdx, setChordIdx] = useState<number>(0);
+  const [inversion, setInversion] = useState<InversionIndex>(0);
+  const [soundingChordMidis, setSoundingChordMidis] = useState<number[]>([]);
+  const [playingProgIdx, setPlayingProgIdx] = useState<number | null>(null);
+  const [progStepIdx, setProgStepIdx] = useState<number | null>(null);
+  const [progHighlightMidis, setProgHighlightMidis] = useState<number[]>([]);
+  const chordTimersRef = useRef<number[]>([]);
+
+  // --- Symbols state ---
+  const [symbolCat, setSymbolCat] = useState<'all' | SymbolCategory>('all');
+  const [selectedSymbolIdx, setSelectedSymbolIdx] = useState<number>(0);
+  const [playingSymbolId, setPlayingSymbolId] = useState<string | null>(null);
+  const [symbolActiveMidis, setSymbolActiveMidis] = useState<number[]>([]);
+  const symbolCancelRef = useRef<(() => void) | null>(null);
+  const symbolTimersRef = useRef<number[]>([]);
+
+  // --- Circle of Fifths state ---
+  const [cofKey, setCofKey] = useState<KeySignatureId>('C');
+  const [cofActiveMidis, setCofActiveMidis] = useState<number[]>(() =>
+    KEY_SIGNATURES.C.diatonicChords[0]?.midis ?? [60, 64, 67],
+  );
+  const [cofPreferFlat, setCofPreferFlat] = useState<boolean>(false);
+  const [cofActiveLabel, setCofActiveLabel] = useState<string>('I C');
+
+  // --- Mini Piano & Recorder state ---
+  const [pianoViewMode, setPianoViewMode] = useState<PianoViewMode>('c4');
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [isReplaying, setIsReplaying] = useState<boolean>(false);
+  const [recorded, setRecorded] = useState<RecordedNote[]>([]);
+  const [replayMidis, setReplayMidis] = useState<number[]>([]);
+  const [lastPianoLabel, setLastPianoLabel] = useState<string>('待机 · 轻触琴键');
+
+  const isRecordingRef = useRef(false);
+  const recordOriginMsRef = useRef<number | null>(null);
+  const nextNoteIndexRef = useRef<number>(0);
+  const activePressRef = useRef<Map<number, { startMs: number; noteIndex: number }>>(new Map());
+  const replayTimersRef = useRef<number[]>([]);
+
+  // --- Cleanup helpers ---
+  const stopScalePlayback = useCallback(() => {
+    for (const id of scaleTimersRef.current) window.clearTimeout(id);
+    scaleTimersRef.current = [];
+    setIsScalePlaying(false);
+    setScalePlayingIdx(null);
+  }, []);
+
+  const stopChordPlayback = useCallback(() => {
+    for (const id of chordTimersRef.current) window.clearTimeout(id);
+    chordTimersRef.current = [];
+    setPlayingProgIdx(null);
+    setProgStepIdx(null);
+    setProgHighlightMidis([]);
+    setSoundingChordMidis([]);
+  }, []);
+
+  const stopSymbolPlayback = useCallback(() => {
+    symbolCancelRef.current?.();
+    symbolCancelRef.current = null;
+    for (const id of symbolTimersRef.current) window.clearTimeout(id);
+    symbolTimersRef.current = [];
+    setPlayingSymbolId(null);
+    setSymbolActiveMidis([]);
+  }, []);
+
+  const stopPianoReplay = useCallback(() => {
+    for (const id of replayTimersRef.current) window.clearTimeout(id);
+    replayTimersRef.current = [];
+    setIsReplaying(false);
+    setReplayMidis([]);
+  }, []);
+
+  const stopAllPlayback = useCallback(() => {
+    stopScalePlayback();
+    stopChordPlayback();
+    stopSymbolPlayback();
+    stopPianoReplay();
+  }, [stopScalePlayback, stopChordPlayback, stopSymbolPlayback, stopPianoReplay]);
+
+  useEffect(() => {
+    return () => stopAllPlayback();
+  }, [stopAllPlayback]);
+
+  useEffect(() => {
+    stopScalePlayback();
+  }, [scaleIdx, hand, speed, stopScalePlayback]);
+
+  // --- Derived values ---
+  const seenCount = THEORY_CARDS.filter(
+    (card) => props.prefs.seenIntroIds.includes(card.id) || viewedCardIds.includes(card.id),
+  ).length;
+  const focusedCard = THEORY_CARDS[selectedCardIdx] ?? THEORY_CARDS[0]!;
+
+  const scale = BEGINNER_SCALES[scaleIdx] ?? BEGINNER_SCALES[0]!;
+  const scalePitches = hand === 'right' ? scale.pitches : scale.lhPitches;
+  const scaleFingerings = hand === 'right' ? scale.rhFingerings : scale.lhFingerings;
+  const scaleTurnIndex = hand === 'right' ? scale.rhTurnIndex : scale.lhTurnIndex;
+  const scaleTurnTip = hand === 'right' ? scale.rhTurnTip : scale.lhTurnTip;
+  const scalePreferFlat =
+    scalePitches.some((p) => p.accidental < 0) || KEY_SIGNATURES[scale.keySignature].fifths < 0;
+  const scaleFingerLabels: Record<number, string> = {};
+  scalePitches.forEach((p, idx) => {
+    scaleFingerLabels[p.midi] = scaleFingerings[idx] ?? '';
+  });
+  const activeScaleMidi = scalePlayingIdx !== null ? scalePitches[scalePlayingIdx]?.midi : undefined;
+  const turnScaleMidi = scalePitches[scaleTurnIndex]?.midi;
+  const isAtTurnPoint = scalePlayingIdx === scaleTurnIndex;
+
+  const chord = BEGINNER_CHORDS[chordIdx] ?? BEGINNER_CHORDS[0]!;
+  const chordPitches = getChordPitches(chord, inversion);
+  const chordMidis = chordPitches.map((p) => p.midi);
+  const chordPreferFlat = chordPitches.some((p) => p.accidental < 0) || chord.id === 'F';
+  const activeProgChord =
+    playingProgIdx !== null && progStepIdx !== null
+      ? getChordById(POP_PROGRESSIONS[playingProgIdx]?.chordIds[progStepIdx] ?? '')
+      : undefined;
+  const activeChordDisplay = activeProgChord ?? chord;
+  const activeChordPitchesDisplay = activeProgChord
+    ? getChordPitches(activeProgChord, 0)
+    : chordPitches;
+  const activeChordInvDisplay: InversionIndex = activeProgChord ? 0 : inversion;
+  const activeChordDotMidis =
+    playingProgIdx !== null && progHighlightMidis.length > 0 ? progHighlightMidis : chordMidis;
+  const chordKeybedPreferFlat = activeProgChord
+    ? getChordPitches(activeProgChord, 0).some((p) => p.accidental < 0) || activeProgChord.id === 'F'
+    : chordPreferFlat;
+
+  const visibleSymbols =
+    symbolCat === 'all'
+      ? MUSIC_SYMBOLS
+      : MUSIC_SYMBOLS.filter((s) => s.category === symbolCat);
+  const clampedSymbolIdx = Math.min(selectedSymbolIdx, Math.max(0, visibleSymbols.length - 1));
+
+  // --- Handlers: Cards ---
+  const handleOpenCard = (cardId: TheoryCardId, idx?: number) => {
+    if (idx !== undefined) setSelectedCardIdx(idx);
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
     setViewedCardIds((prev) => (prev.includes(cardId) ? prev : [...prev, cardId]));
     if (!props.prefs.seenIntroIds.includes(cardId)) {
       props.onUpdatePrefs({
@@ -69,378 +240,52 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
     props.onOpenTheoryCard?.(cardId);
   };
 
-  const seenCount = THEORY_CARDS.filter(
-    (card) => props.prefs.seenIntroIds.includes(card.id) || viewedCardIds.includes(card.id),
-  ).length;
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <header class="page-masthead">
-        <div>
-          <div class="page-kicker">THEORY &amp; REFERENCE</div>
-          <h1 class="page-title">乐理工具</h1>
-        </div>
-      </header>
-
-      <div
-        role="tablist"
-        aria-label="乐理与工具箱模块切换"
-        class="underline-tabs"
-      >
-        {SUB_TOOLS.map((tool) => {
-          const active = subTool === tool.id;
-          return (
-            <button
-              key={tool.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              data-testid={`theory-sub-${tool.id}`}
-              class={`underline-tab${active ? ' active' : ''}`}
-              onClick={() => {
-                triggerHaptic('tap');
-                setSubTool(tool.id);
-              }}
-            >
-              {tool.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {subTool === 'cards' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <div class="section-rule">
-            <h2 class="section-title">基础乐理速查卡</h2>
-            <span class="section-sub mono tnum">
-              {seenCount} / {THEORY_CARDS.length} 已读
-            </span>
-          </div>
-          <p class="section-sub" style={{ marginBottom: '2px' }}>
-            每课配有五线谱、键盘标注与实时示范音
-          </p>
-
-          <div class="editorial-list" style={{ borderTop: '1px solid var(--rule)' }}>
-            {THEORY_CARDS.map((card, idx) => {
-              const seen =
-                props.prefs.seenIntroIds.includes(card.id) || viewedCardIds.includes(card.id);
-              const idxLabel = String(idx + 1).padStart(2, '0');
-              return (
-                <button
-                  key={card.id}
-                  type="button"
-                  class="editorial-row"
-                  data-testid={`theory-card-${card.id}`}
-                  onClick={() => handleOpenCard(card.id)}
-                >
-                  <span class="editorial-idx">{idxLabel}</span>
-                  <div class="editorial-row-main">
-                    <span class="editorial-row-title">{card.title}</span>
-                    <span class="editorial-row-sub">{card.subtitle}</span>
-                  </div>
-                  <div class="editorial-row-meta">
-                    {seen && (
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px',
-                          color: 'var(--ok)',
-                          fontFamily: 'var(--font-sans)',
-                          fontWeight: 500,
-                        }}
-                      >
-                        <span class="read-dot" aria-hidden="true" />
-                        已读
-                      </span>
-                    )}
-                    <svg
-                      width="14"
-                      height="14"
-                      viewBox="0 0 14 14"
-                      aria-hidden="true"
-                      style={{ color: 'var(--ink-3)', flexShrink: 0 }}
-                    >
-                      <path
-                        d="M5 3.25L8.75 7L5 10.75"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.25"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {subTool === 'scales' && <ScaleFingeringSection prefs={props.prefs} />}
-      {subTool === 'chords' && <ChordDictionarySection prefs={props.prefs} />}
-      {subTool === 'symbols' && <SymbolsLookupSection />}
-      {subTool === 'cof' && <CircleOfFifthsView prefs={props.prefs} />}
-      {subTool === 'piano' && <MiniPianoSection prefs={props.prefs} />}
-    </div>
-  );
-}
-
-/* ============================================================================
- * Point 15: Scale & Fingering Section
- * ========================================================================== */
-
-function ScaleFingeringSection(props: { prefs: UserPreferences }) {
-  const [scaleId, setScaleId] = useState<string>(BEGINNER_SCALES[0]!.id);
-  const [hand, setHand] = useState<'right' | 'left'>('right');
-  const [speed, setSpeed] = useState<'slow' | 'medium'>('slow');
-  const [playingIdx, setPlayingIdx] = useState<number | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const timersRef = useRef<number[]>([]);
-
-  const scale = BEGINNER_SCALES.find((s) => s.id === scaleId) ?? BEGINNER_SCALES[0]!;
-  const pitches = hand === 'right' ? scale.pitches : scale.lhPitches;
-  const fingerings = hand === 'right' ? scale.rhFingerings : scale.lhFingerings;
-  const turnIndex = hand === 'right' ? scale.rhTurnIndex : scale.lhTurnIndex;
-  const turnTip = hand === 'right' ? scale.rhTurnTip : scale.lhTurnTip;
-
-  const stopPlayback = () => {
-    for (const id of timersRef.current) {
-      window.clearTimeout(id);
-    }
-    timersRef.current = [];
-    setIsPlaying(false);
-    setPlayingIdx(null);
-  };
-
-  useEffect(() => {
-    stopPlayback();
-    return () => stopPlayback();
-  }, [scaleId, hand, speed]);
-
+  // --- Handlers: Scales ---
   const handlePlayScale = () => {
-    if (isPlaying) {
-      stopPlayback();
+    if (isScalePlaying) {
+      stopScalePlayback();
       return;
     }
     audioEngine.unlock();
     triggerHaptic('tap');
-    setIsPlaying(true);
-    const stepMs = speed === 'slow' ? 620 : 380;
+    setIsScalePlaying(true);
+    const stepMs = speed === 'slow' ? 580 : 350;
 
-    pitches.forEach((p, idx) => {
+    scalePitches.forEach((p, idx) => {
       const id = window.setTimeout(() => {
-        setPlayingIdx(idx);
+        setScalePlayingIdx(idx);
         audioEngine.playNote(p.midi, {
           durationSec: (stepMs / 1000) * 1.05,
-          velocity: idx === turnIndex ? 0.88 : 0.74,
+          velocity: idx === scaleTurnIndex ? 0.88 : 0.74,
         });
       }, idx * stepMs);
-      timersRef.current.push(id);
+      scaleTimersRef.current.push(id);
     });
 
     const endId = window.setTimeout(() => {
-      setIsPlaying(false);
-      setPlayingIdx(null);
-    }, pitches.length * stepMs + 240);
-    timersRef.current.push(endId);
+      setIsScalePlaying(false);
+      setScalePlayingIdx(null);
+    }, scalePitches.length * stepMs + 220);
+    scaleTimersRef.current.push(endId);
   };
 
-  const fingerLabels: Record<number, string> = {};
-  pitches.forEach((p, idx) => {
-    fingerLabels[p.midi] = fingerings[idx] ?? '';
-  });
-
-  const activeMidi = playingIdx !== null ? pitches[playingIdx]?.midi : undefined;
-  const turnMidi = pitches[turnIndex]?.midi;
-  const isAtTurnPoint = playingIdx === turnIndex;
-  const scalePreferFlat =
-    pitches.some((p) => p.accidental < 0) || KEY_SIGNATURES[scale.keySignature].fifths < 0;
-
-  return (
-    <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      <div>
-        <div class="section-rule">
-          <h2 class="section-title">常用音阶与标准指法</h2>
-          <span class="mono" style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
-            {scale.nameZh}
-          </span>
-        </div>
-        <p class="section-sub" style={{ marginTop: '4px' }}>
-          {scale.summaryZh}
-        </p>
-      </div>
-
-      <div class="chip-row">
-        {BEGINNER_SCALES.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            class={`chip${s.id === scale.id ? ' active' : ''}`}
-            onClick={() => {
-              triggerHaptic('tap');
-              setScaleId(s.id);
-            }}
-          >
-            {s.nameZh}
-          </button>
-        ))}
-      </div>
-
-      <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-        <div class="segmented" role="group" aria-label="选择左右手">
-          <button
-            type="button"
-            class={hand === 'right' ? 'active' : ''}
-            onClick={() => setHand('right')}
-          >
-            右手上行
-          </button>
-          <button
-            type="button"
-            class={hand === 'left' ? 'active' : ''}
-            onClick={() => setHand('left')}
-          >
-            左手上行
-          </button>
-        </div>
-
-        <div class="segmented" role="group" aria-label="选择演示速度">
-          <button
-            type="button"
-            class={speed === 'slow' ? 'active' : ''}
-            onClick={() => setSpeed('slow')}
-          >
-            慢速
-          </button>
-          <button
-            type="button"
-            class={speed === 'medium' ? 'active' : ''}
-            onClick={() => setSpeed('medium')}
-          >
-            中速
-          </button>
-        </div>
-      </div>
-
-      <div class="sheet-stage">
-        <StaffView
-          mode={hand === 'right' ? 'treble' : 'bass'}
-          keySignature={scale.keySignature}
-          notes={pitches.map((p, idx) => ({
-            pitches: [p],
-            clef: hand === 'right' ? 'treble' : 'bass',
-            duration: 'quarter',
-            highlight: playingIdx === idx ? 'active' : idx === turnIndex ? 'correct' : 'default',
-            label: `${fingerings[idx]}指`,
-          }))}
-          ariaLabel={`${scale.nameZh}${hand === 'right' ? '右手' : '左手'}音阶五线谱`}
-        />
-      </div>
-
-      <PianoKeyboard
-        startMidi={pitches[0]!.midi}
-        whiteKeyCount={8}
-        preferFlat={scalePreferFlat}
-        displayMode={props.prefs.displayMode}
-        hintLevel="beginner"
-        fingerLabels={fingerLabels}
-        highlightMidis={activeMidi !== undefined ? [activeMidi] : []}
-        correctMidis={turnMidi !== undefined && activeMidi !== turnMidi ? [turnMidi] : []}
-        onPress={(midi) => {
-          audioEngine.unlock();
-          triggerHaptic('tap');
-          audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.78 });
-          const foundIdx = pitches.findIndex((p) => p.midi === midi);
-          if (foundIdx !== -1) setPlayingIdx(foundIdx);
-        }}
-      />
-
-      <div
-        class={`feedback-box ${isAtTurnPoint ? 'correct' : 'info'}`}
-        data-testid="scale-turn-callout"
-      >
-        <div style={{ fontWeight: 600 }}>
-          {isAtTurnPoint ? '当前音：转指关键位置' : '转指要点'}
-        </div>
-        <div style={{ color: 'var(--ink-2)' }}>{turnTip}</div>
-      </div>
-
-      <div
-        class="row-between"
-        style={{ paddingTop: '12px', borderTop: '1px solid var(--rule)' }}
-      >
-        <div class="mono tnum" style={{ fontSize: '12px', color: 'var(--ink-2)', whiteSpace: 'nowrap' }}>
-          指法：{fingerings.join('-')}
-        </div>
-        <button
-          type="button"
-          class={isPlaying ? 'primary-btn accent' : 'primary-btn'}
-          data-testid="scale-play-btn"
-          style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
-          onClick={handlePlayScale}
-        >
-          {isPlaying ? '停止演示' : '演示指法'}
-        </button>
-      </div>
-    </section>
-  );
-}
-
-/* ============================================================================
- * Point 16: Chord Dictionary & Pop Progressions Section
- * ========================================================================== */
-
-function ChordDictionarySection(props: { prefs: UserPreferences }) {
-  const [selectedChordId, setSelectedChordId] = useState<string>(BEGINNER_CHORDS[0]!.id);
-  const [inversion, setInversion] = useState<InversionIndex>(0);
-  const [playingProgIdx, setPlayingProgIdx] = useState<number | null>(null);
-  const [progStepIdx, setProgStepIdx] = useState<number | null>(null);
-  const [progHighlightMidis, setProgHighlightMidis] = useState<number[]>([]);
-  const timersRef = useRef<number[]>([]);
-
-  const chord = getChordById(selectedChordId) ?? BEGINNER_CHORDS[0]!;
-  const chordPitches = getChordPitches(chord, inversion);
-  const chordMidis = chordPitches.map((p) => p.midi);
-  const chordStartMidi = computeChordKeyboardStartMidi(chordMidis);
-  const chordPreferFlat = chordPitches.some((p) => p.accidental < 0) || chord.id === 'F';
-  const activeProgChord =
-    playingProgIdx !== null && progStepIdx !== null
-      ? getChordById(POP_PROGRESSIONS[playingProgIdx]?.chordIds[progStepIdx] ?? '')
-      : undefined;
-  const progPreferFlat = activeProgChord
-    ? getChordPitches(activeProgChord, 0).some((p) => p.accidental < 0) || activeProgChord.id === 'F'
-    : false;
-
-  const stopProg = () => {
-    for (const id of timersRef.current) {
-      window.clearTimeout(id);
-    }
-    timersRef.current = [];
-    setPlayingProgIdx(null);
-    setProgStepIdx(null);
-    setProgHighlightMidis([]);
-  };
-
-  useEffect(() => {
-    return () => stopProg();
-  }, []);
-
+  // --- Handlers: Chords ---
   const playCurrentChord = (arpeggiateMs = 0, targetChord = chord, targetInv = inversion) => {
+    stopChordPlayback();
     const pitches = getChordPitches(targetChord, targetInv);
+    const midis = pitches.map((p) => p.midi);
     audioEngine.unlock();
     triggerHaptic('tap');
-    audioEngine.playChord(
-      pitches.map((p) => p.midi),
-      { arpeggiateMs, durationSec: 1.15, velocity: 0.76 },
-    );
+    setSoundingChordMidis(midis);
+    audioEngine.playChord(midis, { arpeggiateMs, durationSec: 1.05, velocity: 0.76 });
+    const clearId = window.setTimeout(() => setSoundingChordMidis([]), 720 + arpeggiateMs * 2);
+    chordTimersRef.current.push(clearId);
   };
 
-  const handleSelectChord = (id: string) => {
-    const next = getChordById(id);
+  const handleSelectChord = (idx: number) => {
+    const next = BEGINNER_CHORDS[idx];
     if (!next) return;
-    setSelectedChordId(id);
+    setChordIdx(idx);
     playCurrentChord(0, next, inversion);
   };
 
@@ -451,17 +296,17 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
 
   const handlePlayProgression = (progIdx: number) => {
     if (playingProgIdx === progIdx) {
-      stopProg();
+      stopChordPlayback();
       return;
     }
-    stopProg();
+    stopChordPlayback();
     const prog = POP_PROGRESSIONS[progIdx];
     if (!prog) return;
     audioEngine.unlock();
     triggerHaptic('tap');
     setPlayingProgIdx(progIdx);
 
-    const stepMs = 820;
+    const stepMs = 780;
     prog.chordIds.forEach((cid, step) => {
       const id = window.setTimeout(() => {
         const spec = getChordById(cid);
@@ -469,443 +314,129 @@ function ChordDictionarySection(props: { prefs: UserPreferences }) {
         const midis = getChordPitches(spec, 0).map((p) => p.midi);
         setProgStepIdx(step);
         setProgHighlightMidis(midis);
-        audioEngine.playChord(midis, { durationSec: 0.78, velocity: 0.74 });
+        setSoundingChordMidis(midis);
+        audioEngine.playChord(midis, { durationSec: 0.74, velocity: 0.74 });
       }, step * stepMs);
-      timersRef.current.push(id);
+      chordTimersRef.current.push(id);
     });
 
     const endId = window.setTimeout(() => {
       setPlayingProgIdx(null);
       setProgStepIdx(null);
       setProgHighlightMidis([]);
-    }, prog.chordIds.length * stepMs + 220);
-    timersRef.current.push(endId);
+      setSoundingChordMidis([]);
+    }, prog.chordIds.length * stepMs + 200);
+    chordTimersRef.current.push(endId);
   };
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        <div>
-          <div class="section-rule">
-            <h2 class="section-title">常用三和弦字典与转位</h2>
-            <span class="mono" style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ink)' }}>
-              {chord.symbol}
-            </span>
-          </div>
-          <p class="section-sub" style={{ marginTop: '4px' }}>
-            选择和弦与转位，在谱面和琴键上查看组成音
-          </p>
-        </div>
-
-        <div class="chip-row">
-          {BEGINNER_CHORDS.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              class={`chip${c.id === chord.id ? ' active' : ''}`}
-              data-testid={`chord-chip-${c.id}`}
-              onClick={() => handleSelectChord(c.id)}
-            >
-              {c.symbol}
-            </button>
-          ))}
-        </div>
-
-        <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-          <div class="segmented" role="group" aria-label="和弦转位">
-            {([0, 1, 2] as const).map((inv) => (
-              <button
-                key={inv}
-                type="button"
-                class={inversion === inv ? 'active' : ''}
-                data-testid={`chord-inv-${inv}`}
-                onClick={() => handleSelectInversion(inv)}
-              >
-                {INVERSION_LABELS[inv]}
-              </button>
-            ))}
-          </div>
-
-          <div class="row-wrap" style={{ gap: '6px' }}>
-            <button
-              type="button"
-              class="secondary-btn"
-              data-testid="chord-play-block"
-              style={{ minHeight: '34px', padding: '5px 11px', fontSize: '12px' }}
-              onClick={() => playCurrentChord(0)}
-            >
-              柱式齐奏
-            </button>
-            <button
-              type="button"
-              class="secondary-btn"
-              data-testid="chord-play-arp"
-              style={{ minHeight: '34px', padding: '5px 11px', fontSize: '12px' }}
-              onClick={() => playCurrentChord(130)}
-            >
-              分解琶音
-            </button>
-          </div>
-        </div>
-
-        <div class="sheet-stage">
-          <StaffView
-            mode="treble"
-            notes={[
-              {
-                pitches: chordPitches,
-                duration: 'whole',
-                highlight: 'active',
-                label: `${chord.symbol} (${INVERSION_LABELS[inversion]})`,
-              },
-            ]}
-            ariaLabel={`${chord.nameZh}${INVERSION_LABELS[inversion]}五线谱`}
-          />
-        </div>
-
-        <PianoKeyboard
-          startMidi={chordStartMidi}
-          whiteKeyCount={8}
-          preferFlat={chordPreferFlat}
-          displayMode={props.prefs.displayMode}
-          hintLevel="beginner"
-          highlightMidis={chordMidis}
-          onPress={(midi) => {
-            audioEngine.unlock();
-            triggerHaptic('tap');
-            audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.78 });
-          }}
-        />
-
-        <div class="feedback-box info">
-          <div style={{ fontWeight: 600 }}>
-            {chord.nameZh} · {INVERSION_LABELS[inversion]}
-            <span class="mono" style={{ marginLeft: '8px', fontSize: '12px', color: 'var(--ink-2)' }}>
-              {chordPitches.map((p) => p.label).join(' – ')}
-            </span>
-          </div>
-          <div style={{ color: 'var(--ink-2)' }}>{chord.feelingZh}</div>
-        </div>
-      </section>
-
-      <section style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        <div>
-          <div class="section-rule">
-            <h3 class="section-title">经典流行伴奏和弦进行</h3>
-            <span class="section-sub mono tnum">{POP_PROGRESSIONS.length} 组</span>
-          </div>
-          <p class="section-sub" style={{ marginTop: '4px' }}>
-            连续试听 4 个和弦并观察键盘上的和声移动
-          </p>
-        </div>
-
-        <div class="editorial-list" style={{ borderTop: '1px solid var(--rule)' }}>
-          {POP_PROGRESSIONS.map((prog, idx) => {
-            const active = playingProgIdx === idx;
-            return (
-              <div
-                key={prog.id}
-                style={{
-                  borderBottom: '1px solid var(--rule)',
-                  background: active ? 'var(--accent-tint)' : 'transparent',
-                  padding: '12px 6px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '8px',
-                  transition: 'background 0.12s',
-                }}
-              >
-                <div class="row-between" style={{ alignItems: 'flex-start' }}>
-                  <div style={{ display: 'flex', gap: '12px', minWidth: 0 }}>
-                    <span class="editorial-idx" style={{ paddingTop: '2px' }}>
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--ink)' }}>
-                        {prog.nameZh}
-                      </div>
-                      <div style={{ fontSize: '12px', color: 'var(--ink-2)', marginTop: '2px' }}>
-                        {prog.vibeZh}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    class={active ? 'primary-btn accent' : 'secondary-btn'}
-                    data-testid={`prog-play-${idx}`}
-                    style={{
-                      flexShrink: 0,
-                      minHeight: '34px',
-                      padding: '5px 11px',
-                      fontSize: '12px',
-                    }}
-                    onClick={() => handlePlayProgression(idx)}
-                  >
-                    {active ? '停止' : '播放进行'}
-                  </button>
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: '6px',
-                    paddingLeft: '42px',
-                  }}
-                >
-                  {prog.chordIds.map((cid, cIdx) => {
-                    const isCurrent = active && progStepIdx === cIdx;
-                    return (
-                      <span
-                        key={`${prog.id}-${cIdx}`}
-                        class="mono"
-                        style={{
-                          fontSize: '12px',
-                          fontWeight: isCurrent ? 700 : 500,
-                          color: isCurrent ? 'var(--bg-paper)' : 'var(--ink)',
-                          background: isCurrent ? 'var(--accent)' : 'var(--bg-tint)',
-                          borderRadius: '4px',
-                          padding: '2px 8px',
-                        }}
-                      >
-                        {cid}
-                      </span>
-                    );
-                  })}
-                  <span class="mono" style={{ fontSize: '11px', color: 'var(--ink-3)', marginLeft: '4px' }}>
-                    {prog.numerals}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <PianoKeyboard
-          startMidi={60}
-          whiteKeyCount={10}
-          preferFlat={progPreferFlat}
-          displayMode={props.prefs.displayMode}
-          hintLevel="beginner"
-          highlightMidis={progHighlightMidis}
-          onPress={(midi) => {
-            audioEngine.unlock();
-            triggerHaptic('tap');
-            audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.75 });
-          }}
-        />
-      </section>
-    </div>
-  );
-}
-
-/* ============================================================================
- * Point 17: Musical Symbols Lookup Section
- * ========================================================================== */
-
-function SymbolsLookupSection() {
-  const [category, setCategory] = useState<'all' | SymbolCategory>('all');
-  const [playingId, setPlayingId] = useState<string | null>(null);
-  const cancelRef = useRef<(() => void) | null>(null);
-  const timerRef = useRef<number | null>(null);
-
-  const stopDemo = () => {
-    cancelRef.current?.();
-    cancelRef.current = null;
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    setPlayingId(null);
-  };
-
-  useEffect(() => {
-    return () => stopDemo();
-  }, []);
-
-  const handlePlaySymbol = (item: MusicSymbolItem) => {
-    stopDemo();
+  // --- Handlers: Symbols ---
+  const handlePlaySymbol = (item: MusicSymbolItem, idxInList?: number) => {
+    stopSymbolPlayback();
+    if (idxInList !== undefined) setSelectedSymbolIdx(idxInList);
     audioEngine.unlock();
     triggerHaptic('tap');
-    setPlayingId(item.id);
-    cancelRef.current = audioEngine.playSequence(item.demoEvents);
+    setPlayingSymbolId(item.id);
+    symbolCancelRef.current = audioEngine.playSequence(item.demoEvents);
+
+    item.demoEvents.forEach((ev) => {
+      const onId = window.setTimeout(() => {
+        setSymbolActiveMidis(ev.midis);
+      }, Math.round(ev.offsetSec * 1000));
+      symbolTimersRef.current.push(onId);
+    });
+
     const totalMs =
-      Math.max(...item.demoEvents.map((e) => (e.offsetSec + e.durationSec) * 1000), 600) + 120;
-    timerRef.current = window.setTimeout(() => {
-      setPlayingId(null);
+      Math.max(...item.demoEvents.map((e) => (e.offsetSec + e.durationSec) * 1000), 550) + 120;
+    const endId = window.setTimeout(() => {
+      setPlayingSymbolId(null);
+      setSymbolActiveMidis([]);
     }, totalMs);
+    symbolTimersRef.current.push(endId);
   };
 
-  const categoriesToShow: SymbolCategory[] =
-    category === 'all' ? ['dynamics', 'articulation', 'repeat-pedal'] : [category];
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-      <div>
-        <div class="section-rule">
-          <h2 class="section-title">常见乐谱记号速查</h2>
-          <span class="section-sub mono tnum">{MUSIC_SYMBOLS.length} 项</span>
-        </div>
-        <p class="section-sub" style={{ marginTop: '4px', marginBottom: '10px' }}>
-          每个记号配有对照音频示范
-        </p>
-
-        <div class="chip-row">
-          <button
-            type="button"
-            class={`chip${category === 'all' ? ' active' : ''}`}
-            onClick={() => setCategory('all')}
-          >
-            全部记号
-          </button>
-          {(['dynamics', 'articulation', 'repeat-pedal'] as const).map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              class={`chip${category === cat ? ' active' : ''}`}
-              onClick={() => setCategory(cat)}
-            >
-              {SYMBOL_CATEGORY_LABELS[cat]}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {categoriesToShow.map((cat) => {
-        const items = MUSIC_SYMBOLS.filter((s) => s.category === cat);
-        return (
-          <section key={cat} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <div class="section-rule">
-              <h3 class="section-title">{SYMBOL_CATEGORY_LABELS[cat]}</h3>
-              <span class="section-sub mono tnum">{items.length} 项</span>
-            </div>
-
-            <div class="editorial-list">
-              {items.map((item) => {
-                const isPlaying = playingId === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    style={{
-                      borderBottom: '1px solid var(--rule)',
-                      background: isPlaying ? 'var(--accent-tint)' : 'transparent',
-                      padding: '13px 4px',
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: '12px',
-                      transition: 'background 0.12s',
-                    }}
-                  >
-                    <div
-                      class="serif"
-                      style={{
-                        width: '48px',
-                        flexShrink: 0,
-                        textAlign: 'center',
-                        fontSize: '22px',
-                        fontWeight: 700,
-                        lineHeight: 1.2,
-                        fontStyle: item.category === 'dynamics' ? 'italic' : 'normal',
-                        color: isPlaying ? 'var(--accent)' : 'var(--ink)',
-                        paddingTop: '1px',
-                      }}
-                    >
-                      {item.glyph}
-                    </div>
-
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--ink)' }}>
-                          {item.nameZh}
-                        </span>
-                        <span class="mono" style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
-                          {item.englishName}
-                        </span>
-                      </div>
-                      <div
-                        style={{
-                          fontSize: '12.5px',
-                          lineHeight: 1.5,
-                          color: 'var(--ink-2)',
-                          marginTop: '3px',
-                        }}
-                      >
-                        {item.plainExplanation}
-                      </div>
-                      <div style={{ fontSize: '11.5px', color: 'var(--ink-3)', marginTop: '3px' }}>
-                        {item.demoHint}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      class="secondary-btn"
-                      data-testid={`symbol-demo-${item.id}`}
-                      style={{
-                        flexShrink: 0,
-                        minHeight: '34px',
-                        padding: '5px 10px',
-                        fontSize: '12px',
-                        borderColor: isPlaying ? 'var(--accent)' : 'var(--rule-strong)',
-                        color: isPlaying ? 'var(--accent)' : 'var(--ink)',
-                      }}
-                      onClick={() => handlePlaySymbol(item)}
-                    >
-                      {isPlaying ? '播放中' : '听效果'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
-    </div>
-  );
-}
-
-/* ============================================================================
- * Point 19: Free Mini Piano & Lightweight Recorder
- * ========================================================================== */
-
-type PianoViewMode = 'c3' | 'c4' | 'dual';
-
-function MiniPianoSection(props: { prefs: UserPreferences }) {
-  const [viewMode, setViewMode] = useState<PianoViewMode>('c4');
-  const [isRecording, setIsRecording] = useState(false);
-  const [isReplaying, setIsReplaying] = useState(false);
-  const [recorded, setRecorded] = useState<RecordedNote[]>([]);
-  const [replayMidis, setReplayMidis] = useState<number[]>([]);
-  const [lastPlayedLabel, setLastPlayedLabel] = useState<string>('点击琴键开始弹奏');
-
-  const isRecordingRef = useRef(false);
-  const recordOriginMsRef = useRef<number | null>(null);
-  const nextNoteIndexRef = useRef<number>(0);
-  const activePressRef = useRef<Map<number, { startMs: number; noteIndex: number }>>(new Map());
-  const replayTimersRef = useRef<number[]>([]);
-
-  const stopReplay = () => {
-    for (const id of replayTimersRef.current) {
-      window.clearTimeout(id);
+  const handlePlaySymbolContrast = () => {
+    const pair: [string, string] =
+      symbolCat === 'articulation'
+        ? ['legato', 'staccato']
+        : symbolCat === 'repeat-pedal'
+          ? ['repeat', 'pedal']
+          : ['p', 'f'];
+    const first = MUSIC_SYMBOLS.find((s) => s.id === pair[0]);
+    const second = MUSIC_SYMBOLS.find((s) => s.id === pair[1]);
+    if (!first || !second) {
+      const fallback = visibleSymbols[clampedSymbolIdx];
+      if (fallback) handlePlaySymbol(fallback);
+      return;
     }
-    replayTimersRef.current = [];
-    setIsReplaying(false);
-    setReplayMidis([]);
+    stopSymbolPlayback();
+    audioEngine.unlock();
+    triggerHaptic('tap');
+    setPlayingSymbolId(first.id);
+    const firstEndSec =
+      Math.max(...first.demoEvents.map((e) => e.offsetSec + e.durationSec), 0.9) + 0.3;
+    const merged = [
+      ...first.demoEvents,
+      ...second.demoEvents.map((e) => ({ ...e, offsetSec: e.offsetSec + firstEndSec })),
+    ];
+    symbolCancelRef.current = audioEngine.playSequence(merged);
+
+    first.demoEvents.forEach((ev) => {
+      symbolTimersRef.current.push(
+        window.setTimeout(() => setSymbolActiveMidis(ev.midis), Math.round(ev.offsetSec * 1000)),
+      );
+    });
+    symbolTimersRef.current.push(
+      window.setTimeout(() => setPlayingSymbolId(second.id), Math.round(firstEndSec * 1000)),
+    );
+    second.demoEvents.forEach((ev) => {
+      symbolTimersRef.current.push(
+        window.setTimeout(
+          () => setSymbolActiveMidis(ev.midis),
+          Math.round((firstEndSec + ev.offsetSec) * 1000),
+        ),
+      );
+    });
+    const totalMs =
+      Math.max(...merged.map((e) => (e.offsetSec + e.durationSec) * 1000), 1000) + 140;
+    symbolTimersRef.current.push(
+      window.setTimeout(() => {
+        setPlayingSymbolId(null);
+        setSymbolActiveMidis([]);
+      }, totalMs),
+    );
   };
 
-  useEffect(() => {
-    return () => stopReplay();
-  }, []);
+  // --- Handlers: Circle of Fifths ---
+  const handleCofActiveMidisChange = useCallback(
+    (midis: number[], preferFlat: boolean, label?: string) => {
+      setCofActiveMidis(midis);
+      setCofPreferFlat(preferFlat);
+      if (label) setCofActiveLabel(label);
+    },
+    [],
+  );
 
+  const stepCofKey = (delta: number) => {
+    const idx = CIRCLE_OF_FIFTHS_ORDER.indexOf(cofKey);
+    const nextIdx = (idx + delta + CIRCLE_OF_FIFTHS_ORDER.length) % CIRCLE_OF_FIFTHS_ORDER.length;
+    const nextKey = CIRCLE_OF_FIFTHS_ORDER[nextIdx]!;
+    setCofKey(nextKey);
+    const tonic = KEY_SIGNATURES[nextKey].diatonicChords[0];
+    if (tonic) {
+      audioEngine.playChord(tonic.midis, { durationSec: 0.85, velocity: 0.72 });
+    }
+  };
+
+  // --- Handlers: Mini Piano & Recorder ---
   const handleToggleRecord = () => {
-    stopReplay();
+    stopPianoReplay();
     audioEngine.unlock();
     triggerHaptic('tap');
     if (isRecording) {
       isRecordingRef.current = false;
       setIsRecording(false);
       activePressRef.current.clear();
+      setLastPianoLabel(`录音完成 · ${recorded.length} 音`);
     } else {
       setRecorded([]);
       recordOriginMsRef.current = null;
@@ -913,14 +444,16 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
       activePressRef.current.clear();
       isRecordingRef.current = true;
       setIsRecording(true);
+      setLastPianoLabel('● 正在录音...');
     }
   };
 
-  const handleKeyPress = (midi: number, key: KeyRect) => {
+  const handlePianoPress = (midi: number, key: KeyRect) => {
     audioEngine.unlock();
     triggerHaptic('tap');
-    audioEngine.playNote(midi, { durationSec: 0.9, velocity: 0.8 });
-    setLastPlayedLabel(`${key.pitch.name}（${key.pitch.solfegeLabel}）`);
+    audioEngine.playNote(midi, { durationSec: 0.85, velocity: 0.8, mechanicalClick: true });
+    setLastPianoLabel(`${key.pitch.name} (${key.pitch.solfegeLabel})`);
+    setLastLiveNote(key.pitch.name);
 
     if (isRecordingRef.current) {
       const now = performance.now();
@@ -934,7 +467,7 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
     }
   };
 
-  const handleKeyRelease = (midi: number) => {
+  const handlePianoRelease = (midi: number) => {
     if (!isRecordingRef.current) return;
     const active = activePressRef.current.get(midi);
     if (!active) return;
@@ -945,9 +478,9 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
     );
   };
 
-  const handleReplay = () => {
+  const handlePianoReplay = () => {
     if (isReplaying) {
-      stopReplay();
+      stopPianoReplay();
       return;
     }
     if (recorded.length === 0) return;
@@ -966,7 +499,7 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
 
       const onId = window.setTimeout(() => {
         const p = pitchFromMidi(note.midi);
-        setLastPlayedLabel(`回放：${p.name}（${p.solfegeLabel}）`);
+        setLastPianoLabel(`▶ 回放 ${p.name} (${p.solfegeLabel})`);
         setReplayMidis((prev) => (prev.includes(note.midi) ? prev : [...prev, note.midi]));
         audioEngine.playNote(note.midi, {
           durationSec: Math.max(0.25, note.durationMs / 1000),
@@ -984,122 +517,875 @@ function MiniPianoSection(props: { prefs: UserPreferences }) {
     const doneId = window.setTimeout(() => {
       setIsReplaying(false);
       setReplayMidis([]);
+      setLastPianoLabel('回放结束');
     }, maxEndMs);
     replayTimersRef.current.push(doneId);
   };
 
-  const handleClear = () => {
-    stopReplay();
+  const handlePianoClear = () => {
+    stopPianoReplay();
     isRecordingRef.current = false;
     setIsRecording(false);
     recordOriginMsRef.current = null;
     nextNoteIndexRef.current = 0;
     activePressRef.current.clear();
     setRecorded([]);
-    setLastPlayedLabel('录音已清空');
+    setLastPianoLabel('磁带已清空');
   };
 
+  // --- Sub-tool switcher ---
+  const handleSwitchSubTool = (next: SubToolId) => {
+    if (next === subTool) return;
+    stopAllPlayback();
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    setSubTool(next);
+  };
+
+  // --- Braun Control Strip context-aware mapping ---
+  let rockerLabel = '切课 − / +';
+  let onRockerMinus = () =>
+    setSelectedCardIdx((i) => (i - 1 + THEORY_CARDS.length) % THEORY_CARDS.length);
+  let onRockerPlus = () => setSelectedCardIdx((i) => (i + 1) % THEORY_CARDS.length);
+  let actionLabel = '打开当前卡';
+  let actionTestId: string | undefined;
+  let onAction = () => handleOpenCard(focusedCard.id);
+  let stripCombo = seenCount;
+
+  if (subTool === 'scales') {
+    rockerLabel = '调式 − / +';
+    onRockerMinus = () =>
+      setScaleIdx((i) => (i - 1 + BEGINNER_SCALES.length) % BEGINNER_SCALES.length);
+    onRockerPlus = () => setScaleIdx((i) => (i + 1) % BEGINNER_SCALES.length);
+    actionLabel = isScalePlaying ? '停止演示' : '演示指法';
+    actionTestId = 'scale-play-btn';
+    onAction = handlePlayScale;
+    stripCombo = scalePlayingIdx !== null ? scalePlayingIdx + 1 : scaleIdx + 1;
+  } else if (subTool === 'chords') {
+    rockerLabel = '和弦 − / +';
+    onRockerMinus = () =>
+      handleSelectChord((chordIdx - 1 + BEGINNER_CHORDS.length) % BEGINNER_CHORDS.length);
+    onRockerPlus = () => handleSelectChord((chordIdx + 1) % BEGINNER_CHORDS.length);
+    actionLabel = '琶音试听';
+    onAction = () => playCurrentChord(125);
+    stripCombo = playingProgIdx !== null && progStepIdx !== null ? progStepIdx + 1 : chordIdx + 1;
+  } else if (subTool === 'symbols') {
+    rockerLabel = '记号 − / +';
+    onRockerMinus = () => {
+      const next = (clampedSymbolIdx - 1 + visibleSymbols.length) % visibleSymbols.length;
+      setSelectedSymbolIdx(next);
+      const item = visibleSymbols[next];
+      if (item) handlePlaySymbol(item, next);
+    };
+    onRockerPlus = () => {
+      const next = (clampedSymbolIdx + 1) % visibleSymbols.length;
+      setSelectedSymbolIdx(next);
+      const item = visibleSymbols[next];
+      if (item) handlePlaySymbol(item, next);
+    };
+    actionLabel = '听对比';
+    onAction = handlePlaySymbolContrast;
+    stripCombo = playingSymbolId ? 5 : clampedSymbolIdx + 1;
+  } else if (subTool === 'cof') {
+    rockerLabel = '调性 − / +';
+    onRockerMinus = () => stepCofKey(-1);
+    onRockerPlus = () => stepCofKey(1);
+    actionLabel = '琶音试听';
+    onAction = () => {
+      audioEngine.unlock();
+      triggerHaptic('tap');
+      audioEngine.playChord(cofActiveMidis, { arpeggiateMs: 120, durationSec: 1.05, velocity: 0.76 });
+    };
+    stripCombo = (CIRCLE_OF_FIFTHS_ORDER.indexOf(cofKey) % 5) + 1;
+  } else if (subTool === 'piano') {
+    rockerLabel = '八度 − / +';
+    onRockerMinus = () => {
+      const idx = PIANO_MODES.indexOf(pianoViewMode);
+      setPianoViewMode(PIANO_MODES[(idx - 1 + PIANO_MODES.length) % PIANO_MODES.length]!);
+    };
+    onRockerPlus = () => {
+      const idx = PIANO_MODES.indexOf(pianoViewMode);
+      setPianoViewMode(PIANO_MODES[(idx + 1) % PIANO_MODES.length]!);
+    };
+    actionLabel = isRecording ? '停止录音' : '录音';
+    actionTestId = 'mini-rec-btn';
+    onAction = handleToggleRecord;
+    stripCombo = recorded.length;
+  }
+
+  // --- Zone 4: Always-Live Mechanical Keybed configuration ---
+  let kbMode: 'single-octave' | 'dual-row' = 'single-octave';
+  let kbStartMidi = 60;
+  let kbWhiteKeyCount = 8;
+  let kbPreferFlat = false;
+  let kbHintLevel = props.prefs.hintLevel;
+  let kbDotMidis: readonly number[] = [];
+  let kbHighlightMidis: readonly number[] = [];
+  let kbCorrectMidis: readonly number[] = [];
+  let kbFingerLabels: Readonly<Record<number, string>> | undefined;
+  let deckRightLabel = `KEY ${lastLiveNote}`;
+  let kbOnPress = (midi: number, key: KeyRect) => {
+    audioEngine.unlock();
+    triggerHaptic('tap');
+    audioEngine.playNote(midi, { durationSec: 0.75, velocity: 0.78, mechanicalClick: true });
+    setLastLiveNote(key.pitch.name);
+  };
+  let kbOnRelease: ((midi: number) => void) | undefined;
+
+  if (subTool === 'cards') {
+    kbDotMidis = focusedCard.initialHighlightMidis ?? [60, 65];
+    kbHintLevel = 'beginner';
+    deckRightLabel = `CARD ${String(selectedCardIdx + 1).padStart(2, '0')} · ${lastLiveNote}`;
+  } else if (subTool === 'scales') {
+    kbStartMidi = scalePitches[0]!.midi;
+    kbWhiteKeyCount = 8;
+    kbPreferFlat = scalePreferFlat;
+    kbHintLevel = 'beginner';
+    kbFingerLabels = scaleFingerLabels;
+    kbHighlightMidis = activeScaleMidi !== undefined ? [activeScaleMidi] : [];
+    kbCorrectMidis =
+      turnScaleMidi !== undefined && activeScaleMidi !== turnScaleMidi ? [turnScaleMidi] : [];
+    deckRightLabel = `${scale.nameZh} · ${hand === 'right' ? 'RH' : 'LH'}`;
+    kbOnPress = (midi, key) => {
+      audioEngine.unlock();
+      triggerHaptic('tap');
+      audioEngine.playNote(midi, { durationSec: 0.7, velocity: 0.78, mechanicalClick: true });
+      setLastLiveNote(key.pitch.name);
+      const foundIdx = scalePitches.findIndex((p) => p.midi === midi);
+      if (foundIdx !== -1) setScalePlayingIdx(foundIdx);
+    };
+  } else if (subTool === 'chords') {
+    const isProgActive = playingProgIdx !== null && progHighlightMidis.length > 0;
+    kbStartMidi = isProgActive ? 60 : computeChordKeyboardStartMidi(chordMidis);
+    kbWhiteKeyCount = isProgActive ? 10 : 8;
+    kbPreferFlat = chordKeybedPreferFlat;
+    kbHintLevel = 'beginner';
+    kbDotMidis = activeChordDotMidis;
+    kbHighlightMidis = soundingChordMidis;
+    deckRightLabel = `${activeChordDisplay.symbol} · ${INVERSION_SHORT_LABELS[activeChordInvDisplay]}`;
+  } else if (subTool === 'symbols') {
+    kbStartMidi =
+      symbolActiveMidis.length > 0 ? computeChordKeyboardStartMidi(symbolActiveMidis) : 60;
+    kbDotMidis = symbolActiveMidis;
+    kbHighlightMidis = symbolActiveMidis;
+    kbHintLevel = 'beginner';
+    deckRightLabel = playingSymbolId ? `DEMO · ${playingSymbolId.toUpperCase()}` : `SYMBOL · ${lastLiveNote}`;
+  } else if (subTool === 'cof') {
+    kbStartMidi = computeChordKeyboardStartMidi(cofActiveMidis);
+    kbWhiteKeyCount = 8;
+    kbPreferFlat = cofPreferFlat;
+    kbHintLevel = 'beginner';
+    kbDotMidis = cofActiveMidis;
+    deckRightLabel = `${cofKey} MAJ · ${cofActiveLabel}`;
+  } else if (subTool === 'piano') {
+    kbMode = pianoViewMode === 'dual' ? 'dual-row' : 'single-octave';
+    kbStartMidi = pianoViewMode === 'c3' ? 48 : 60;
+    kbWhiteKeyCount = 8;
+    kbHintLevel = props.prefs.hintLevel;
+    kbDotMidis = replayMidis;
+    kbHighlightMidis = replayMidis;
+    deckRightLabel =
+      pianoViewMode === 'dual' ? 'DUAL C3-C5' : pianoViewMode === 'c3' ? 'BASS C3-C4' : 'MID C4-C5';
+    kbOnPress = handlePianoPress;
+    kbOnRelease = handlePianoRelease;
+  }
+
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      <div>
-        <div class="section-rule">
-          <h2 class="section-title">自由小钢琴与随手录音</h2>
-          <span
-            class="mono tnum"
-            data-testid="mini-rec-count"
-            style={{
-              fontSize: '11px',
-              fontWeight: isRecording ? 700 : 500,
-              color: isRecording ? 'var(--accent)' : 'var(--ink-3)',
-            }}
-          >
-            已录 {recorded.length} 音
-          </span>
-        </div>
-        <p class="section-sub" style={{ marginTop: '4px' }}>
-          支持滑奏与多指按压，可录制旋律并回放
-        </p>
-      </div>
-
-      <div class="row-between" style={{ flexWrap: 'wrap', gap: '8px' }}>
-        <div class="segmented" role="group" aria-label="切换键盘音区">
-          <button
-            type="button"
-            class={viewMode === 'c3' ? 'active' : ''}
-            onClick={() => setViewMode('c3')}
-          >
-            低音 C3
-          </button>
-          <button
-            type="button"
-            class={viewMode === 'c4' ? 'active' : ''}
-            onClick={() => setViewMode('c4')}
-          >
-            中央 C4
-          </button>
-          <button
-            type="button"
-            class={viewMode === 'dual' ? 'active' : ''}
-            onClick={() => setViewMode('dual')}
-          >
-            双排键盘
-          </button>
+    <>
+      {/* Zone 2: Stepped Dark Bezel Well + 1-Bit Reflective Sharp Memory LCD */}
+      <section class="pk-screen-well">
+        <div class="pk-bezel-bar">
+          <span>SHARP MEMORY LCD · 1-BIT</span>
+          <span>THEORY BANK</span>
         </div>
 
-        <span class="mono" style={{ fontSize: '12px', color: 'var(--ink-2)' }}>
-          {lastPlayedLabel}
-        </span>
-      </div>
+        <div class="pk-lcd">
+          {props.shutterTick ? <div key={props.shutterTick} class="pk-lcd-shutter" /> : null}
 
-      <PianoKeyboard
-        mode={viewMode === 'dual' ? 'dual-row' : 'single-octave'}
-        startMidi={viewMode === 'c3' ? 48 : 60}
-        whiteKeyCount={8}
-        displayMode={props.prefs.displayMode}
-        hintLevel={props.prefs.hintLevel}
-        highlightMidis={replayMidis}
-        onPress={handleKeyPress}
-        onRelease={handleKeyRelease}
+          <div class="lcd-statusbar" style={{ paddingBottom: '6px' }}>
+            <div
+              role="tablist"
+              aria-label="乐理与工具箱模块切换"
+              class="lcd-subtabs"
+              style={{ width: '100%', justifyContent: 'space-between' }}
+            >
+              {SUB_TOOLS.map((tool) => {
+                const active = subTool === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`theory-sub-${tool.id}`}
+                    class={`lcd-btn${active ? ' active' : ''}`}
+                    style={{
+                      flex: 1,
+                      minHeight: '23px',
+                      padding: '1px 4px',
+                      fontSize: '11px',
+                    }}
+                    onClick={() => handleSwitchSubTool(tool.id)}
+                  >
+                    {tool.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 1. 卡片 (Theory Cartridge Index) */}
+          {subTool === 'cards' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', flex: 1 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                {THEORY_CARDS.map((card, idx) => {
+                  const seen =
+                    props.prefs.seenIntroIds.includes(card.id) || viewedCardIds.includes(card.id);
+                  const focused = idx === selectedCardIdx;
+                  const idxLabel = String(idx + 1).padStart(2, '0');
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      data-testid={`theory-card-${card.id}`}
+                      onClick={() => handleOpenCard(card.id, idx)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '6px',
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '4px 7px',
+                        borderRadius: '3px',
+                        border: focused
+                          ? '1.5px solid var(--lcd-ink)'
+                          : '1px solid rgba(24, 26, 23, 0.35)',
+                        background: focused ? 'rgba(24, 26, 23, 0.1)' : 'transparent',
+                        color: 'var(--lcd-ink)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                        <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 800 }}>
+                          {focused ? '▸' : ' '}
+                          {idxLabel}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '12px',
+                            fontWeight: focused ? 800 : 700,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {card.title}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                        {seen ? (
+                          <span class="lcd-inv-tag" style={{ padding: '1px 5px', fontSize: '9.5px' }}>
+                            已读
+                          </span>
+                        ) : (
+                          <span class="mono" style={{ fontSize: '10px', color: 'var(--lcd-mid)' }}>
+                            OPEN
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div class="lcd-footer">
+                <span
+                  style={{
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    fontSize: '10.5px',
+                  }}
+                >
+                  {focusedCard.subtitle}
+                </span>
+                <span class="mono tnum" style={{ flexShrink: 0 }}>
+                  {seenCount}/{THEORY_CARDS.length} 已读
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* 2. 音阶 (Scales & Fingering) */}
+          {subTool === 'scales' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
+              <div class="row-between" style={{ gap: '4px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '3px' }}>
+                  {BEGINNER_SCALES.map((s, idx) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      class={`lcd-btn mono${idx === scaleIdx ? ' active' : ''}`}
+                      style={{ minHeight: '23px', padding: '1px 6px', fontSize: '11px' }}
+                      onClick={() => {
+                        audioEngine.playMechanicalClick('switch');
+                        triggerHaptic('tap');
+                        setScaleIdx(idx);
+                      }}
+                    >
+                      {SCALE_SHORT_LABELS[s.id] ?? s.nameZh}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ display: 'flex', gap: '3px' }}>
+                  <button
+                    type="button"
+                    class={`lcd-btn${hand === 'right' ? ' active' : ''}`}
+                    style={{ minHeight: '23px', padding: '1px 5px', fontSize: '10.5px' }}
+                    onClick={() => setHand('right')}
+                  >
+                    右手
+                  </button>
+                  <button
+                    type="button"
+                    class={`lcd-btn${hand === 'left' ? ' active' : ''}`}
+                    style={{ minHeight: '23px', padding: '1px 5px', fontSize: '10.5px' }}
+                    onClick={() => setHand('left')}
+                  >
+                    左手
+                  </button>
+                  <button
+                    type="button"
+                    class={`lcd-btn${speed === 'slow' ? ' active' : ''}`}
+                    style={{ minHeight: '23px', padding: '1px 5px', fontSize: '10.5px' }}
+                    onClick={() => setSpeed('slow')}
+                  >
+                    慢
+                  </button>
+                  <button
+                    type="button"
+                    class={`lcd-btn${speed === 'medium' ? ' active' : ''}`}
+                    style={{ minHeight: '23px', padding: '1px 5px', fontSize: '10.5px' }}
+                    onClick={() => setSpeed('medium')}
+                  >
+                    中
+                  </button>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  border: '1.5px solid var(--lcd-ink)',
+                  borderRadius: '3px',
+                  padding: '2px 4px',
+                  background: 'var(--lcd-bg)',
+                }}
+              >
+                <StaffView
+                  mode={hand === 'right' ? 'treble' : 'bass'}
+                  keySignature={scale.keySignature}
+                  notes={scalePitches.map((p, idx) => ({
+                    pitches: [p],
+                    clef: hand === 'right' ? 'treble' : 'bass',
+                    duration: 'quarter',
+                    highlight:
+                      scalePlayingIdx === idx
+                        ? 'active'
+                        : idx === scaleTurnIndex
+                          ? 'correct'
+                          : 'default',
+                    label: `${scaleFingerings[idx]}指`,
+                  }))}
+                  ariaLabel={`${scale.nameZh}${hand === 'right' ? '右手' : '左手'}音阶五线谱`}
+                />
+              </div>
+
+              <div
+                data-testid="scale-turn-callout"
+                class="lcd-dither-box"
+                style={{
+                  padding: '5px 7px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  background: isAtTurnPoint ? 'var(--lcd-ink)' : undefined,
+                  color: isAtTurnPoint ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
+                  textShadow: isAtTurnPoint ? 'none' : undefined,
+                }}
+              >
+                <span
+                  class="lcd-inv-tag"
+                  style={
+                    isAtTurnPoint
+                      ? { background: 'var(--lcd-bg)', color: 'var(--lcd-ink)', flexShrink: 0 }
+                      : { flexShrink: 0 }
+                  }
+                >
+                  {isAtTurnPoint ? '★ 转指点' : '转指'}
+                </span>
+                <span
+                  style={{
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    lineHeight: 1.35,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {scaleTurnTip}
+                </span>
+              </div>
+
+              <div class="lcd-footer">
+                <span class="mono tnum">指法 {scaleFingerings.join('-')}</span>
+                <span style={{ fontSize: '10.5px' }}>{scale.nameZh}</span>
+              </div>
+            </div>
+          )}
+
+          {/* 3. 和弦 (Chords & 4-Progression Strip) */}
+          {subTool === 'chords' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(9, minmax(0, 1fr))',
+                  gap: '3px',
+                }}
+              >
+                {BEGINNER_CHORDS.map((c, idx) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    data-testid={`chord-chip-${c.id}`}
+                    class={`lcd-btn mono${idx === chordIdx && playingProgIdx === null ? ' active' : ''}`}
+                    style={{ minHeight: '23px', padding: '1px 2px', fontSize: '10.5px' }}
+                    onClick={() => handleSelectChord(idx)}
+                  >
+                    {c.symbol}
+                  </button>
+                ))}
+              </div>
+
+              <div class="row-between" style={{ gap: '4px' }}>
+                <div style={{ display: 'flex', gap: '3px' }}>
+                  {([0, 1, 2] as const).map((inv) => (
+                    <button
+                      key={inv}
+                      type="button"
+                      data-testid={`chord-inv-${inv}`}
+                      class={`lcd-btn${inversion === inv ? ' active' : ''}`}
+                      style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
+                      onClick={() => handleSelectInversion(inv)}
+                    >
+                      {INVERSION_SHORT_LABELS[inv]}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: '3px' }}>
+                  <button
+                    type="button"
+                    data-testid="chord-play-block"
+                    class="lcd-btn"
+                    style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
+                    onClick={() => playCurrentChord(0)}
+                  >
+                    齐奏
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="chord-play-arp"
+                    class="lcd-btn"
+                    style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
+                    onClick={() => playCurrentChord(125)}
+                  >
+                    琶音
+                  </button>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '118px minmax(0, 1fr)',
+                  gap: '6px',
+                  alignItems: 'center',
+                }}
+              >
+                <div
+                  style={{
+                    border: '1.5px solid var(--lcd-ink)',
+                    borderRadius: '3px',
+                    padding: '1px 3px',
+                    background: 'var(--lcd-bg)',
+                  }}
+                >
+                  <StaffView
+                    mode="treble"
+                    width={190}
+                    notes={[
+                      {
+                        pitches: activeChordPitchesDisplay,
+                        duration: 'whole',
+                        highlight: 'active',
+                        label: `${activeChordDisplay.symbol} ${INVERSION_SHORT_LABELS[activeChordInvDisplay]}`,
+                      },
+                    ]}
+                    ariaLabel={`${activeChordDisplay.nameZh}${INVERSION_SHORT_LABELS[activeChordInvDisplay]}五线谱`}
+                  />
+                </div>
+
+                {/* Compact 4-progression strip */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: '4px',
+                  }}
+                >
+                  {POP_PROGRESSIONS.map((prog, idx) => {
+                    const active = playingProgIdx === idx;
+                    return (
+                      <button
+                        key={prog.id}
+                        type="button"
+                        data-testid={`prog-play-${idx}`}
+                        class={`lcd-btn${active ? ' active' : ''}`}
+                        style={{
+                          flexDirection: 'column',
+                          alignItems: 'flex-start',
+                          minHeight: '42px',
+                          padding: '3px 5px',
+                          gap: '2px',
+                          lineHeight: 1.2,
+                        }}
+                        onClick={() => handlePlayProgression(idx)}
+                      >
+                        <div class="row-between" style={{ width: '100%', gap: '2px' }}>
+                          <span class="mono" style={{ fontSize: '9.5px', fontWeight: 800 }}>
+                            {active ? '■' : '▶'} {prog.numerals.replace(/\s+/g, '')}
+                          </span>
+                        </div>
+                        <span
+                          class="mono"
+                          style={{
+                            fontSize: '9.5px',
+                            opacity: active ? 0.92 : 0.78,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {prog.chordIds.join('-')}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div class="lcd-footer">
+                <span class="mono">
+                  {activeChordDisplay.symbol} ({activeChordPitchesDisplay.map((p) => p.label).join('-')})
+                </span>
+                <span
+                  style={{
+                    fontSize: '10px',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {activeChordDisplay.feelingZh}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* 4. 记号 (Musical Symbols Lookup) */}
+          {subTool === 'symbols' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
+              <div class="row-between" style={{ gap: '4px' }}>
+                <div style={{ display: 'flex', gap: '3px' }}>
+                  {SYMBOL_SHORT_CATS.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      class={`lcd-btn${symbolCat === cat.id ? ' active' : ''}`}
+                      style={{ minHeight: '22px', padding: '1px 7px', fontSize: '10.5px' }}
+                      onClick={() => {
+                        audioEngine.playMechanicalClick('switch');
+                        setSymbolCat(cat.id);
+                        setSelectedSymbolIdx(0);
+                      }}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+                <span class="mono tnum" style={{ fontSize: '10px', fontWeight: 700 }}>
+                  {visibleSymbols.length} 项
+                </span>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                  maxHeight: '164px',
+                  overflowY: 'auto',
+                  paddingRight: '2px',
+                }}
+              >
+                {visibleSymbols.map((item, idx) => {
+                  const isPlaying = playingSymbolId === item.id;
+                  const isSelected = idx === clampedSymbolIdx;
+                  return (
+                    <div
+                      key={item.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '6px',
+                        padding: '4px 6px',
+                        borderRadius: '3px',
+                        border: isPlaying || isSelected
+                          ? '1.5px solid var(--lcd-ink)'
+                          : '1px solid rgba(24, 26, 23, 0.3)',
+                        background: isPlaying
+                          ? 'var(--lcd-ink)'
+                          : isSelected
+                            ? 'rgba(24, 26, 23, 0.08)'
+                            : 'transparent',
+                        color: isPlaying ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
+                        textShadow: isPlaying ? 'none' : undefined,
+                      }}
+                    >
+                      <span
+                        class="mono"
+                        style={{
+                          width: '44px',
+                          flexShrink: 0,
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          fontStyle: item.category === 'dynamics' ? 'italic' : 'normal',
+                          textAlign: 'center',
+                        }}
+                      >
+                        {item.glyph}
+                      </span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: '11.5px', fontWeight: 800, lineHeight: 1.2 }}>
+                          {item.nameZh}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: '9.5px',
+                            opacity: isPlaying ? 0.88 : 0.78,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {item.demoHint}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`symbol-demo-${item.id}`}
+                        class={`lcd-btn${isPlaying ? ' active' : ''}`}
+                        style={{
+                          minHeight: '22px',
+                          padding: '1px 7px',
+                          fontSize: '10px',
+                          flexShrink: 0,
+                          borderColor: isPlaying ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
+                          background: isPlaying ? 'var(--lcd-bg)' : 'transparent',
+                          color: isPlaying ? 'var(--lcd-ink)' : 'var(--lcd-ink)',
+                        }}
+                        onClick={() => handlePlaySymbol(item, idx)}
+                      >
+                        {isPlaying ? '播放中' : '试听'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div class="lcd-footer">
+                <span style={{ fontSize: '10px' }}>橙键可听强弱/奏法对比</span>
+                <span class="mono">{playingSymbolId ? `PLAY: ${playingSymbolId}` : 'READY'}</span>
+              </div>
+            </div>
+          )}
+
+          {/* 5. 五度圈 (1-Bit Architectural Circle of Fifths) */}
+          {subTool === 'cof' && (
+            <CircleOfFifthsView
+              prefs={props.prefs}
+              selectedKey={cofKey}
+              onSelectKey={setCofKey}
+              onActiveMidisChange={handleCofActiveMidisChange}
+            />
+          )}
+
+          {/* 6. 自由小琴 (1-Bit Tape-Recorder Mini Piano) */}
+          {subTool === 'piano' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
+              <div class="row-between">
+                <span
+                  class="lcd-inv-tag mono"
+                  style={
+                    isRecording
+                      ? { letterSpacing: '0.06em' }
+                      : { background: 'transparent', color: 'var(--lcd-ink)', border: '1.5px solid var(--lcd-ink)' }
+                  }
+                >
+                  {isRecording ? '● REC TAPE' : isReplaying ? '▶ REPLAY' : '■ TAPE DECK'}
+                </span>
+                <span class="mono tnum" data-testid="mini-rec-count" style={{ fontSize: '11px', fontWeight: 800 }}>
+                  已录 {recorded.length} 音
+                </span>
+              </div>
+
+              <div
+                class="lcd-dither-box"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                  padding: '8px 10px',
+                }}
+              >
+                <div class="row-between">
+                  <span class="mono" style={{ fontSize: '13px', fontWeight: 800 }}>
+                    {lastPianoLabel}
+                  </span>
+                  <span class="mono tnum" style={{ fontSize: '10px', fontWeight: 700 }}>
+                    {pianoViewMode === 'dual' ? 'C3-C5' : pianoViewMode === 'c3' ? 'C3-C4' : 'C4-C5'}
+                  </span>
+                </div>
+                <div
+                  class="mono"
+                  style={{
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    background: 'var(--lcd-bg)',
+                    border: '1px solid var(--lcd-ink)',
+                    borderRadius: '2px',
+                    padding: '4px 6px',
+                    minHeight: '24px',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {recorded.length > 0
+                    ? recorded
+                        .slice(-10)
+                        .map((n) => pitchFromMidi(n.midi).name)
+                        .join(' · ')
+                    : 'TAP KEYS BELOW · 按下方橙键开始录音'}
+                </div>
+              </div>
+
+              <div class="row-between" style={{ gap: '6px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '4px' }} role="group" aria-label="切换键盘音区">
+                  {(
+                    [
+                      { id: 'c3', label: 'C3' },
+                      { id: 'c4', label: 'C4' },
+                      { id: 'dual', label: '双排' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      class={`lcd-btn mono${pianoViewMode === m.id ? ' active' : ''}`}
+                      style={{ minHeight: '26px', padding: '2px 9px', fontSize: '11px' }}
+                      onClick={() => {
+                        audioEngine.playMechanicalClick('switch');
+                        setPianoViewMode(m.id);
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ display: 'flex', gap: '4px' }}>
+                  <button
+                    type="button"
+                    class={`lcd-btn${isReplaying ? ' active' : ''}`}
+                    data-testid="mini-replay-btn"
+                    disabled={recorded.length === 0}
+                    style={
+                      recorded.length === 0
+                        ? { opacity: 0.4, cursor: 'not-allowed', minHeight: '26px', padding: '2px 9px' }
+                        : { minHeight: '26px', padding: '2px 9px' }
+                    }
+                    onClick={handlePianoReplay}
+                  >
+                    {isReplaying ? '■ 停止' : '▶ 回放'}
+                  </button>
+                  <button
+                    type="button"
+                    class="lcd-btn"
+                    disabled={recorded.length === 0 && !isRecording}
+                    style={
+                      recorded.length === 0 && !isRecording
+                        ? { opacity: 0.4, cursor: 'not-allowed', minHeight: '26px', padding: '2px 9px' }
+                        : { minHeight: '26px', padding: '2px 9px' }
+                    }
+                    onClick={handlePianoClear}
+                  >
+                    清空
+                  </button>
+                </div>
+              </div>
+
+              <div class="lcd-footer">
+                <span>支持多指和弦与滑奏</span>
+                <span class="mono">ORANGE BTN = REC</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Zone 3: Braun ET66 Tactile Function Strip */}
+      <BraunControlStrip
+        combo={stripCombo}
+        rockerLabel={rockerLabel}
+        onRockerMinus={onRockerMinus}
+        onRockerPlus={onRockerPlus}
+        actionLabel={actionLabel}
+        actionTestId={actionTestId}
+        onAction={onAction}
+        muted={props.prefs.muted}
+        onToggleMute={() => props.onUpdatePrefs({ muted: !props.prefs.muted })}
       />
 
-      <div
-        class="row-wrap"
-        style={{ paddingTop: '12px', borderTop: '1px solid var(--rule)' }}
-      >
-        <button
-          type="button"
-          class={isRecording ? 'primary-btn accent' : 'primary-btn'}
-          data-testid="mini-rec-btn"
-          onClick={handleToggleRecord}
-        >
-          {isRecording ? '停止录音' : '开始录音'}
-        </button>
-
-        <button
-          type="button"
-          class="secondary-btn"
-          data-testid="mini-replay-btn"
-          disabled={recorded.length === 0}
-          style={recorded.length === 0 ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
-          onClick={handleReplay}
-        >
-          {isReplaying ? '停止回放' : '回放录音'}
-        </button>
-
-        <button
-          type="button"
-          class="secondary-btn"
-          disabled={recorded.length === 0 && !isRecording}
-          style={
-            recorded.length === 0 && !isRecording
-              ? { opacity: 0.45, cursor: 'not-allowed' }
-              : undefined
-          }
-          onClick={handleClear}
-        >
-          清空
-        </button>
-      </div>
-    </section>
+      {/* Zone 4: Always-Live Mechanical Piano Keybed */}
+      <LowerHardwareDeck leftLabel="MOD-A · MECHANICAL KEYBED C4-C5" rightLabel={deckRightLabel}>
+        <PianoKeyboard
+          mode={kbMode}
+          startMidi={kbStartMidi}
+          whiteKeyCount={kbWhiteKeyCount}
+          preferFlat={kbPreferFlat}
+          displayMode={props.prefs.displayMode}
+          hintLevel={kbHintLevel}
+          dotMidis={kbDotMidis}
+          highlightMidis={kbHighlightMidis}
+          correctMidis={kbCorrectMidis}
+          fingerLabels={kbFingerLabels}
+          onPress={kbOnPress}
+          onRelease={kbOnRelease}
+        />
+      </LowerHardwareDeck>
+    </>
   );
 }

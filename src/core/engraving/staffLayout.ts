@@ -34,6 +34,7 @@ export interface StaffLayoutInput {
   width?: number;
   totalBeats?: number;
   playheadProgress?: number;
+  theme?: 'lcd' | 'paper';
 }
 
 export type DrawOp =
@@ -55,16 +56,17 @@ export interface StaffScene {
 
 const SPACE = 12;
 const HALF_SPACE = SPACE / 2;
-const INK = '#161513';
-const STAFF_LINE = '#8A857C';
-const ANCHOR_GUIDE = '#A6651B';
+const INK = '#181A17';
+const STAFF_LINE = '#525A4D';
+const ANCHOR_GUIDE = '#181A17';
+const LCD_BG = '#CAD2C0';
 
 const HIGHLIGHT_COLOR: Record<NoteHighlight, string> = {
   default: INK,
-  active: '#C23B22',
-  correct: '#1E6B45',
-  wrong: '#B83227',
-  muted: '#A39E95',
+  active: '#181A17',
+  correct: '#181A17',
+  wrong: '#525A4D',
+  muted: '#6E7767',
 };
 
 const TREBLE_SHARP_OFFSETS: Record<Letter, number> = { F: 4, C: 1, G: 5, D: 2, A: -1, E: 3, B: 0 };
@@ -149,6 +151,11 @@ function drawTimeSignature(ops: DrawOp[], timeSig: [number, number], x: number, 
   return x + 20;
 }
 
+function drawAnchorBadge(ops: DrawOp[], x: number, y: number, label: string): void {
+  ops.push({ kind: 'rect', x: x - 20, y: y - 7, width: 20, height: 13, fill: INK, rx: 2 });
+  ops.push({ kind: 'text', x: x - 10, y: y + 3, text: label, fill: LCD_BG, fontSize: 9, fontWeight: 700, anchor: 'middle' });
+}
+
 function drawAnchorGuides(
   ops: DrawOp[],
   mode: StaffMode,
@@ -160,16 +167,16 @@ function drawAnchorGuides(
   let c4Y: number | undefined;
   if (mode === 'treble' || mode === 'grand') {
     const g4Y = trebleMidY - staffOffsetFromMiddleLine(makePitch('G', 4), 'treble') * HALF_SPACE;
-    ops.push({ kind: 'line', x1, y1: g4Y, x2, y2: g4Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.2, dash: [4, 4] });
-    ops.push({ kind: 'text', x: x2 - 4, y: g4Y - 3, text: 'G4', fill: ANCHOR_GUIDE, fontSize: 10, fontWeight: 600, anchor: 'end' });
+    ops.push({ kind: 'line', x1, y1: g4Y, x2: x2 - 22, y2: g4Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.1, dash: [3, 3] });
+    drawAnchorBadge(ops, x2 - 2, g4Y, 'G4');
     c4Y = trebleMidY - staffOffsetFromMiddleLine(makePitch('C', 4), 'treble') * HALF_SPACE;
-    ops.push({ kind: 'line', x1, y1: c4Y, x2, y2: c4Y, stroke: ANCHOR_GUIDE, strokeWidth: 1, dash: [3, 5] });
-    ops.push({ kind: 'text', x: x2 - 4, y: c4Y - 3, text: 'C4', fill: ANCHOR_GUIDE, fontSize: 10, fontWeight: 600, anchor: 'end' });
+    ops.push({ kind: 'line', x1, y1: c4Y, x2: x2 - 22, y2: c4Y, stroke: STAFF_LINE, strokeWidth: 0.9, dash: [2, 4] });
+    drawAnchorBadge(ops, x2 - 2, c4Y, 'C4');
   }
   if (mode === 'bass' || mode === 'grand') {
     const f3Y = bassMidY - staffOffsetFromMiddleLine(makePitch('F', 3), 'bass') * HALF_SPACE;
-    ops.push({ kind: 'line', x1, y1: f3Y, x2, y2: f3Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.2, dash: [4, 4] });
-    ops.push({ kind: 'text', x: x2 - 4, y: f3Y - 3, text: 'F3', fill: ANCHOR_GUIDE, fontSize: 10, fontWeight: 600, anchor: 'end' });
+    ops.push({ kind: 'line', x1, y1: f3Y, x2: x2 - 22, y2: f3Y, stroke: ANCHOR_GUIDE, strokeWidth: 1.1, dash: [3, 3] });
+    drawAnchorBadge(ops, x2 - 2, f3Y, 'F3');
   }
   return { c4Y };
 }
@@ -346,15 +353,19 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
     const midY = isGrand ? (clef === 'treble' ? trebleMidY : bassMidY) : trebleMidY;
 
     if (item.highlight === 'active') {
-      ops.push({
-        kind: 'rect',
-        x: x - 15,
-        y: midY - (isRhythm ? 24 : 34),
-        width: 30,
-        height: isRhythm ? 48 : 68,
-        fill: 'rgba(194, 59, 34, 0.08)',
-        rx: 4,
-      });
+      const bx1 = x - 16;
+      const bx2 = x + 16;
+      const by1 = midY - (isRhythm ? 24 : 34);
+      const by2 = midY + (isRhythm ? 24 : 34);
+      const arm = 6;
+      ops.push({ kind: 'line', x1: bx1, y1: by1, x2: bx1 + arm, y2: by1, stroke: INK, strokeWidth: 1.6 });
+      ops.push({ kind: 'line', x1: bx1, y1: by1, x2: bx1, y2: by1 + arm, stroke: INK, strokeWidth: 1.6 });
+      ops.push({ kind: 'line', x1: bx2 - arm, y1: by1, x2: bx2, y2: by1, stroke: INK, strokeWidth: 1.6 });
+      ops.push({ kind: 'line', x1: bx2, y1: by1, x2: bx2, y2: by1 + arm, stroke: INK, strokeWidth: 1.6 });
+      ops.push({ kind: 'line', x1: bx1, y1: by2, x2: bx1 + arm, y2: by2, stroke: INK, strokeWidth: 1.6 });
+      ops.push({ kind: 'line', x1: bx1, y1: by2 - arm, x2: bx1, y2: by2, stroke: INK, strokeWidth: 1.6 });
+      ops.push({ kind: 'line', x1: bx2 - arm, y1: by2, x2: bx2, y2: by2, stroke: INK, strokeWidth: 1.6 });
+      ops.push({ kind: 'line', x1: bx2, y1: by2 - arm, x2: bx2, y2: by2, stroke: INK, strokeWidth: 1.6 });
     }
 
     if (item.isRest) {
@@ -427,9 +438,9 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
         rx: duration === 'whole' ? 7.6 : 6.8,
         ry: 5.1,
         rotate: duration === 'whole' ? 0 : -18,
-        fill: isHollow ? '#FCFBF8' : color,
-        stroke: isHollow ? color : undefined,
-        strokeWidth: isHollow ? 2.1 : undefined,
+        fill: isHollow || item.highlight === 'wrong' ? LCD_BG : color,
+        stroke: isHollow || item.highlight === 'wrong' ? INK : undefined,
+        strokeWidth: isHollow || item.highlight === 'wrong' ? 2.1 : undefined,
       });
 
       if (isDotted) {
@@ -538,7 +549,7 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
         cy: topY - 8,
         x2: b.x,
         y2: topY + 10,
-        stroke: '#C23B22',
+        stroke: INK,
         strokeWidth: 1.4,
       });
       if (input.arcBetween.label) {
@@ -547,9 +558,9 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
           x: (a.x + b.x) / 2,
           y: topY - 4,
           text: input.arcBetween.label,
-          fill: '#C23B22',
+          fill: INK,
           fontSize: 11,
-          fontWeight: 600,
+          fontWeight: 700,
           anchor: 'middle',
         });
       }
@@ -566,7 +577,7 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
       y1: trebleMidY - 26,
       x2: px,
       y2: trebleMidY + 26,
-      stroke: '#C23B22',
+      stroke: INK,
       strokeWidth: 2,
     });
   }
