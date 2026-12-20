@@ -2,6 +2,7 @@ import { Fragment } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { audioEngine } from '../../adapters/audio';
 import { triggerHaptic } from '../../adapters/haptics';
+import { TheoryCardId } from '../../core/catalog/theoryCards';
 import { UserPreferences } from '../../adapters/preferences';
 import {
   DIRECTION_DIFFICULTIES,
@@ -29,15 +30,22 @@ import {
 } from '../../core/engine/generators/earTraining';
 import { StaffNoteInput } from '../../core/engraving/staffLayout';
 import { MistakeEntry } from '../../core/engine/session';
-import { formatPitchLabel } from '../../core/music/pitch';
-import { BraunControlStrip, LowerHardwareDeck } from '../components/HandheldShell';
-import { IntervalDistanceViz } from '../components/LcdWidgets';
+import { DisplayMode, formatPitchLabel } from '../../core/music/pitch';
+import { ActionBar, ActionButton, LowerHardwareDeck, ScreenWell } from '../components/HandheldShell';
+import { IconGear, IconVolumeOn } from '../components/Icons';
+import { IntervalDistanceViz, PixelProgressBar } from '../components/LcdWidgets';
 import { PianoKeyboard } from '../components/PianoKeyboard';
 import { StaffView } from '../components/StaffView';
 
 export interface EarTrainingPageProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
+  onOpenTheoryCard?: (cardId: string) => void;
+  onNavigate?: (target: { tab: 'sight' | 'rhythm' | 'ear' | 'theory'; targetId?: string }) => void;
+  onActiveGuideChange?: (cardId: TheoryCardId) => void;
+  initialStageId?: string;
+  initialSubTab?: string;
+  navNonce?: number;
   shutterTick?: number;
 }
 
@@ -48,6 +56,25 @@ const SUB_MODE_LABELS: Readonly<Record<EarModeId, string>> = {
   quality: '和弦音程',
   melody: '听音模弹',
 };
+
+const MODE_PAYOFF: Readonly<Record<EarModeId, string>> = {
+  direction: '分辨音高升降，听歌能摸出旋律',
+  quality: '听辨明暗情绪，靠耳认出伴奏',
+  melody: '听完短句模弹，打通耳与手',
+};
+
+function parseEarMode(raw?: string): EarModeId | null {
+  if (raw === 'direction' || raw === 'quality' || raw === 'melody') return raw;
+  return null;
+}
+
+function getActiveGuideCardId(mode: EarModeId, qualityTrack: QualitySubTrack): TheoryCardId {
+  if (mode === 'direction') return 'steps-intervals';
+  if (mode === 'quality') {
+    return qualityTrack === 'chord-color' ? 'triads-basics' : 'steps-intervals';
+  }
+  return 'names-solfege';
+}
 
 const DIFFICULTY_SHORT_LABELS: Readonly<Record<DirectionDifficulty, string>> = {
   easy: '大跨度',
@@ -166,12 +193,18 @@ function DirectionSonarSvg(props: {
 
   return (
     <svg
-      width="140"
-      height="102"
+      width="132"
+      height="96"
       viewBox="0 0 148 108"
       fill="none"
       aria-hidden="true"
-      style={{ display: 'block', maxWidth: '100%', height: 'auto', flexShrink: 0 }}
+      style={{
+        display: 'block',
+        maxWidth: '100%',
+        maxHeight: 'clamp(74px, 13dvh, 96px)',
+        height: 'auto',
+        flexShrink: 0,
+      }}
     >
       {/* Outer concentric 1-bit sonar rings */}
       <circle
@@ -392,12 +425,18 @@ function QualityWaveformSvg(props: {
 
   return (
     <svg
-      width="236"
-      height="88"
+      width="224"
+      height="84"
       viewBox="0 0 236 88"
       fill="none"
       aria-hidden="true"
-      style={{ display: 'block', maxWidth: '100%', height: 'auto', flexShrink: 0 }}
+      style={{
+        display: 'block',
+        maxWidth: '100%',
+        maxHeight: 'clamp(64px, 11.5dvh, 84px)',
+        height: 'auto',
+        flexShrink: 0,
+      }}
     >
       {/* 1-bit horizontal baseline */}
       <line
@@ -464,18 +503,27 @@ function QualityWaveformSvg(props: {
 }
 
 export function EarTrainingPage(props: EarTrainingPageProps) {
-  const { prefs, onUpdatePrefs } = props;
+  const { prefs, onUpdatePrefs, onActiveGuideChange } = props;
 
-  const [mode, setMode] = useState<EarModeId>('direction');
+  const initialMode = parseEarMode(props.initialSubTab) ?? 'direction';
+  const [mode, setMode] = useState<EarModeId>(initialMode);
   const [difficulty, setDifficulty] = useState<DirectionDifficulty>('easy');
   const [qualityTrack, setQualityTrack] = useState<QualitySubTrack>('chord-color');
   const [playbackStyle, setPlaybackStyle] = useState<PlaybackStyle>('arpeggio');
+  const [prefsOpen, setPrefsOpen] = useState(false);
 
   const [session, setSession] = useState<EarSession>(() => createEarSession());
-  const [question, setQuestion] = useState<EarQuestion>(() => generateDirectionQuestion('easy'));
+  const [question, setQuestion] = useState<EarQuestion>(() => {
+    if (initialMode === 'quality') return generateQualityQuestion('chord-color');
+    if (initialMode === 'melody') return generateMelodyQuestion();
+    return generateDirectionQuestion('easy');
+  });
   const [hasPlayed, setHasPlayed] = useState(false);
   const [playingStep, setPlayingStep] = useState<number | null>(null);
   const [comboSweep, setComboSweep] = useState(false);
+  const [winFlashTick, setWinFlashTick] = useState(0);
+  const [consecutiveMisses, setConsecutiveMisses] = useState(0);
+  const lastNavNonceRef = useRef<number | null>(props.navNonce ?? null);
 
   // Direction & Quality reveal state
   const [dirReveal, setDirReveal] = useState<{
@@ -630,9 +678,15 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     const nextSession = recordEarResult(sessionRef.current, q, correct);
     sessionRef.current = nextSession;
     setSession(nextSession);
-    if (correct && nextSession.streak > 0 && nextSession.streak % 5 === 0) {
-      triggerComboSweep();
-      audioEngine.playClearChime();
+    if (correct) {
+      setConsecutiveMisses(0);
+      setWinFlashTick((t) => t + 1);
+      if (nextSession.streak > 0 && nextSession.streak % 5 === 0) {
+        triggerComboSweep();
+        audioEngine.playClearChime();
+      }
+    } else if (q.kind !== 'melody') {
+      setConsecutiveMisses((prev) => prev + 1);
     }
   };
 
@@ -709,8 +763,11 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     nextMode: EarModeId,
     nextDiff = difficulty,
     nextTrack = qualityTrack,
+    keepPrefsOpen = false,
   ) => {
     resetQuestionUi();
+    if (!keepPrefsOpen) setPrefsOpen(false);
+    setConsecutiveMisses(0);
     const fresh = createEarSession();
     sessionRef.current = fresh;
     setMode(nextMode);
@@ -721,6 +778,19 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     setQuestion(nextQ);
   };
 
+  useEffect(() => {
+    onActiveGuideChange?.(getActiveGuideCardId(mode, qualityTrack));
+  }, [mode, qualityTrack, onActiveGuideChange]);
+
+  useEffect(() => {
+    const targetMode = parseEarMode(props.initialSubTab);
+    if (!targetMode) return;
+    if (props.navNonce !== undefined && props.navNonce === lastNavNonceRef.current) return;
+    if (props.navNonce === undefined && targetMode === mode) return;
+    lastNavNonceRef.current = props.navNonce ?? null;
+    startFreshSession(targetMode);
+  }, [props.initialSubTab, props.navNonce]);
+
   const handleModeSelect = (nextMode: EarModeId) => {
     audioEngine.unlock();
     audioEngine.playMechanicalClick('switch');
@@ -728,18 +798,25 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     startFreshSession(nextMode);
   };
 
-  const handleDifficultySelect = (nextDiff: DirectionDifficulty) => {
+  const handleDifficultySelect = (nextDiff: DirectionDifficulty, keepPrefsOpen = false) => {
     audioEngine.unlock();
     audioEngine.playMechanicalClick('switch');
     triggerHaptic('tap');
-    startFreshSession('direction', nextDiff, qualityTrack);
+    startFreshSession('direction', nextDiff, qualityTrack, keepPrefsOpen);
   };
 
-  const handleQualityTrackSelect = (nextTrack: QualitySubTrack) => {
+  const handleQualityTrackSelect = (nextTrack: QualitySubTrack, keepPrefsOpen = false) => {
     audioEngine.unlock();
     audioEngine.playMechanicalClick('switch');
     triggerHaptic('tap');
-    startFreshSession('quality', difficulty, nextTrack);
+    startFreshSession('quality', difficulty, nextTrack, keepPrefsOpen);
+  };
+
+  const handleDisplayModeSelect = (nextDisplayMode: DisplayMode) => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    onUpdatePrefs({ displayMode: nextDisplayMode });
   };
 
   const handlePlaybackStyleSelect = (nextStyle: PlaybackStyle) => {
@@ -827,6 +904,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     } else {
       triggerHaptic('error');
       ms.hadError = true;
+      setConsecutiveMisses((prev) => prev + 1);
       setMelodyWrongMidi(midi);
       setMelodyFlashCorrectMidi(null);
       triggerDotsShake();
@@ -882,9 +960,8 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
   const handleStartMistakeReview = () => {
     const cur = sessionRef.current;
     if (cur.retryQueue.length === 0) return;
-    audioEngine.unlock();
-    audioEngine.playMechanicalClick('switch');
-    triggerHaptic('tap');
+    setPrefsOpen(false);
+    setConsecutiveMisses(0);
     const queue = [...cur.retryQueue];
     const first = queue[0]!;
     resetQuestionUi();
@@ -897,50 +974,22 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     }
   };
 
-  const handleRockerMinus = () => {
-    if (mode === 'direction') {
-      const idx = DIFFICULTY_ORDER.indexOf(difficulty);
-      const next = DIFFICULTY_ORDER[Math.max(0, idx - 1)]!;
-      if (next !== difficulty) startFreshSession('direction', next, qualityTrack);
+  const handleResetMelodyInput = () => {
+    if (
+      sessionRef.current.finished ||
+      question.kind !== 'melody' ||
+      melodyStateRef.current.completed
+    ) {
       return;
     }
-    if (mode === 'quality') {
-      stopPlayback();
-      setPlaybackStyle('block');
-      if (question.kind === 'quality' && !sessionRef.current.finished && !prefs.muted) {
-        playQuestionAudio(question, 'block');
-      }
-      return;
-    }
-    // Melody: − replays the melody
-    if (!sessionRef.current.finished) {
-      playQuestionAudio(question);
-    }
-  };
-
-  const handleRockerPlus = () => {
-    if (mode === 'direction') {
-      const idx = DIFFICULTY_ORDER.indexOf(difficulty);
-      const next = DIFFICULTY_ORDER[Math.min(DIFFICULTY_ORDER.length - 1, idx + 1)]!;
-      if (next !== difficulty) startFreshSession('direction', next, qualityTrack);
-      return;
-    }
-    if (mode === 'quality') {
-      stopPlayback();
-      setPlaybackStyle('arpeggio');
-      if (question.kind === 'quality' && !sessionRef.current.finished && !prefs.muted) {
-        playQuestionAudio(question, 'arpeggio');
-      }
-      return;
-    }
-    // Melody: + advances only once completed (never silently skips an unanswered phrase)
-    if (sessionRef.current.finished) {
-      startFreshSession('melody');
-    } else if (melodyStateRef.current.completed) {
-      handleAdvanceNext();
-    } else {
-      setMelodyFeedback({ kind: 'info', text: '请先弹完当前短句' });
-    }
+    stopPlayback();
+    clearFlashTimer();
+    clearShake();
+    melodyStateRef.current.step = 0;
+    setMelodyStep(0);
+    setMelodyWrongMidi(null);
+    setMelodyFlashCorrectMidi(null);
+    setMelodyFeedback({ kind: 'info', text: '已回到第 1 音，从橙点重新弹起' });
   };
 
   const accuracyPct =
@@ -949,6 +998,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
       : 100;
 
   const activeMeta = EAR_MODES.find((m) => m.id === mode) ?? EAR_MODES[0]!;
+  const activeGuideCardId = getActiveGuideCardId(mode, qualityTrack);
   const isLastQuestion = session.questionIndex + 1 >= session.totalQuestions;
   const currentNum = String(
     Math.min(session.questionIndex + 1, session.totalQuestions),
@@ -960,35 +1010,26 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     (question.kind === 'quality' && qualReveal !== null) ||
     (question.kind === 'melody' && melodyCompleted);
 
-  const rockerLabel =
-    mode === 'direction'
-      ? '难度 − / +'
-      : mode === 'quality'
-        ? '柱 / 琶'
-        : '重听 / 下一题';
+  const showPayoff = !session.finished && session.answeredCount === 0 && !isQuestionAnswered;
+  const showRescueBtn = !session.finished && consecutiveMisses >= 2;
 
-  const actionLabel = session.finished
-    ? '再来一局'
-    : isQuestionAnswered
-      ? isLastQuestion
-        ? '查看结算'
-        : '下一题'
-      : playingStep !== null
-        ? '播放中'
-        : hasPlayed
-          ? '重听'
-          : '播放题目';
-
-  const handleOrangeAction = () => {
-    if (sessionRef.current.finished) {
-      startFreshSession(mode);
-      return;
-    }
-    if (isQuestionAnswered) {
-      handleAdvanceNext();
-      return;
-    }
-    playQuestionAudio(question);
+  const renderRescueButton = () => {
+    if (!showRescueBtn) return null;
+    return (
+      <button
+        type="button"
+        class="lcd-rescue-btn"
+        data-testid="ear-rescue-guide"
+        onClick={() => {
+          audioEngine.unlock();
+          audioEngine.playMechanicalClick('switch');
+          triggerHaptic('tap');
+          props.onOpenTheoryCard?.(activeGuideCardId);
+        }}
+      >
+        看原理 →
+      </button>
+    );
   };
 
   const renderDirectionLcd = (q: DirectionQuestion) => {
@@ -1015,35 +1056,15 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
 
     return (
       <Fragment>
-        <div class="row-between" style={{ gap: '6px' }}>
-          <span class="mono" style={{ fontSize: '10px', fontWeight: 700, opacity: 0.78 }}>
-            跨度档位
-          </span>
-          <div style={{ display: 'flex', gap: '4px' }}>
-            {DIRECTION_DIFFICULTIES.map((spec) => (
-              <button
-                key={spec.id}
-                type="button"
-                data-testid={`ear-diff-${spec.id}`}
-                class={`lcd-btn ${difficulty === spec.id ? 'active' : ''}`}
-                style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
-                onClick={() => handleDifficultySelect(spec.id)}
-              >
-                {DIFFICULTY_SHORT_LABELS[spec.id]}
-              </button>
-            ))}
-          </div>
-        </div>
-
         {dirReveal ? (
           <div
             style={{
               flex: 1,
+              minHeight: 0,
               display: 'flex',
               flexDirection: 'column',
-              justifyContent: 'flex-start',
-              paddingTop: 'clamp(6px, 2dvh, 18px)',
-              gap: '10px',
+              justifyContent: 'center',
+              gap: '8px',
             }}
           >
             <div class="row-between" style={{ gap: '6px' }}>
@@ -1084,18 +1105,9 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                   02 {q.second.solfegeLabel}
                 </span>
               </div>
-              <button
-                type="button"
-                class="lcd-btn"
-                aria-label="重听两音对比"
-                style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
-                onClick={() => {
-                  audioEngine.playMechanicalClick('switch');
-                  playQuestionAudio(q);
-                }}
-              >
-                ♪ 重听
-              </button>
+              <span class="mono" style={{ fontSize: '10px', fontWeight: 800, opacity: 0.78 }}>
+                {DIFFICULTY_SHORT_LABELS[difficulty]}
+              </span>
             </div>
 
             <IntervalDistanceViz
@@ -1110,6 +1122,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
           <div
             style={{
               flex: 1,
+              minHeight: 0,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -1152,7 +1165,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: '5px',
+                gap: '4px',
                 padding: '2px',
                 flexShrink: 0,
               }}
@@ -1206,27 +1219,32 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                   {footerTakeaway}
                 </span>
               </div>
-              <button
-                type="button"
-                data-testid="ear-next-btn"
-                class="lcd-btn active"
-                onClick={handleAdvanceNext}
-              >
-                {isLastQuestion ? '查看结算' : '下一题'}
-              </button>
+              {renderRescueButton() ?? (
+                <span class="mono" style={{ fontSize: '10px', opacity: 0.78, flexShrink: 0 }}>
+                  {DIFFICULTY_SHORT_LABELS[difficulty]}
+                </span>
+              )}
             </Fragment>
           ) : (
             <Fragment>
-              <span>
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
                 {playingStep !== null
                   ? `发声中 · NOTE 0${playingStep + 1}`
                   : hasPlayed
                     ? '听第二音相对第一音的高低'
-                    : '点按声呐或橙键发声'}
+                    : '点按声呐或重听键发声'}
               </span>
-              <span class="mono" style={{ fontSize: '10px', opacity: 0.78 }}>
-                {DIFFICULTY_SHORT_LABELS[difficulty]}
-              </span>
+              {renderRescueButton() ?? (
+                <span class="mono" style={{ fontSize: '10px', opacity: 0.78, flexShrink: 0 }}>
+                  {DIFFICULTY_SHORT_LABELS[difficulty]}
+                </span>
+              )}
             </Fragment>
           )}
         </div>
@@ -1282,59 +1300,15 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
 
     return (
       <Fragment>
-        <div class="row-between" style={{ gap: '4px', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', gap: '4px' }} role="tablist" aria-label="听辨子项">
-            <button
-              type="button"
-              data-testid="ear-track-chord-color"
-              class={`lcd-btn ${qualityTrack === 'chord-color' ? 'active' : ''}`}
-              style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
-              onClick={() => handleQualityTrackSelect('chord-color')}
-            >
-              和弦色彩
-            </button>
-            <button
-              type="button"
-              data-testid="ear-track-interval-ear"
-              class={`lcd-btn ${qualityTrack === 'interval-ear' ? 'active' : ''}`}
-              style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
-              onClick={() => handleQualityTrackSelect('interval-ear')}
-            >
-              基础音程
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', gap: '4px' }} role="group" aria-label="弹奏方式">
-            <button
-              type="button"
-              data-testid="ear-style-block"
-              class={`lcd-btn ${playbackStyle === 'block' ? 'active' : ''}`}
-              style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
-              onClick={() => handlePlaybackStyleSelect('block')}
-            >
-              柱式
-            </button>
-            <button
-              type="button"
-              data-testid="ear-style-arpeggio"
-              class={`lcd-btn ${playbackStyle === 'arpeggio' ? 'active' : ''}`}
-              style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
-              onClick={() => handlePlaybackStyleSelect('arpeggio')}
-            >
-              琶音
-            </button>
-          </div>
-        </div>
-
         {qualReveal ? (
           <div
             style={{
               flex: 1,
+              minHeight: 0,
               display: 'flex',
               flexDirection: 'column',
-              justifyContent: 'flex-start',
-              paddingTop: 'clamp(4px, 1.8dvh, 16px)',
-              gap: '8px',
+              justifyContent: 'center',
+              gap: '6px',
             }}
           >
             <div class="row-between" style={{ gap: '6px' }}>
@@ -1355,18 +1329,9 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                   {exactNotes}
                 </span>
               </div>
-              <button
-                type="button"
-                class="lcd-btn"
-                aria-label="重听当前音程或和弦"
-                style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px', flexShrink: 0 }}
-                onClick={() => {
-                  audioEngine.playMechanicalClick('switch');
-                  playQuestionAudio(q);
-                }}
-              >
-                ♪ 重听
-              </button>
+              <span class="mono" style={{ fontSize: '10px', fontWeight: 800, opacity: 0.78, flexShrink: 0 }}>
+                {playbackStyle === 'block' ? '柱式' : '琶音'}
+              </span>
             </div>
 
             <IntervalDistanceViz
@@ -1381,10 +1346,10 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
             <div
               class="lcd-dither-box"
               style={{
-                padding: '5px 7px',
+                padding: '4px 7px',
                 fontSize: '10.5px',
                 fontWeight: 700,
-                lineHeight: 1.35,
+                lineHeight: 1.3,
               }}
             >
               {expectedMeta.moodZh}
@@ -1394,11 +1359,12 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
           <div
             style={{
               flex: 1,
+              minHeight: 0,
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
-              gap: '6px',
+              gap: '5px',
             }}
           >
             <button
@@ -1413,7 +1379,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: '6px',
+                gap: '4px',
                 padding: '2px',
               }}
             >
@@ -1449,25 +1415,30 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                 {qualReveal.evalResult.correct ? '✓' : '正解'} {expectedMeta.shortLabel} ·{' '}
                 {playbackStyle === 'block' ? '柱式' : '琶音'}
               </span>
-              <button
-                type="button"
-                data-testid="ear-next-btn"
-                class="lcd-btn active"
-                onClick={handleAdvanceNext}
-              >
-                {isLastQuestion ? '查看结算' : '下一题'}
-              </button>
+              {renderRescueButton() ?? (
+                <span class="mono" style={{ fontSize: '10px', opacity: 0.78, flexShrink: 0 }}>
+                  {qualityTrack === 'chord-color' ? '三和弦' : '音程'}
+                </span>
+              )}
             </Fragment>
           ) : (
             <Fragment>
-              <span>
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
                 {playingStep !== null
                   ? `播放中 · ${playbackStyle === 'block' ? '柱式同时' : '分解琶音'}`
-                  : '点按声波或橙键播放 · 下方开关作答'}
+                  : '点按声波或重听键播放 · 下方开关作答'}
               </span>
-              <span class="mono" style={{ fontSize: '10px', opacity: 0.78 }}>
-                {playbackStyle === 'block' ? 'BLOCK' : 'ARP'}
-              </span>
+              {renderRescueButton() ?? (
+                <span class="mono" style={{ fontSize: '10px', opacity: 0.78, flexShrink: 0 }}>
+                  {playbackStyle === 'block' ? '柱式' : '琶音'}
+                </span>
+              )}
             </Fragment>
           )}
         </div>
@@ -1551,8 +1522,8 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                   <div
                     class="mono tnum"
                     style={{
-                      width: '26px',
-                      height: '26px',
+                      width: '24px',
+                      height: '24px',
                       borderRadius: '50%',
                       display: 'flex',
                       alignItems: 'center',
@@ -1577,7 +1548,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
           </div>
         </div>
 
-        {/* Persistent treble staff frame from step 0 through completion (zero spoilers, zero layout jump) */}
+        {/* Persistent 4-slot treble staff frame from step 0 through completion (zero spoilers, zero layout jump) */}
         <div
           data-testid="ear-melody-staff"
           style={{
@@ -1595,29 +1566,35 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
         >
           <StaffView
             mode="treble"
-            width={286}
-            height={146}
-            maxHeight={148}
+            width={300}
+            height={136}
+            maxHeight={132}
             showAnchorGuides={true}
             ariaLabel="模弹旋律五线谱"
             notes={staffNotes}
           />
         </div>
 
-        <div class="lcd-footer" style={{ minHeight: '32px' }}>
+        <div class="lcd-footer">
           {melodyCompleted ? (
             <Fragment>
-              <span class="mono" style={{ fontSize: '11px', fontWeight: 800 }}>
+              <span
+                class="mono"
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
                 ✓ {q.notes.map((n) => n.label).join(' → ')}
               </span>
-              <button
-                type="button"
-                data-testid="ear-next-btn"
-                class="lcd-btn active"
-                onClick={handleAdvanceNext}
-              >
-                {isLastQuestion ? '查看结算' : '下一题'}
-              </button>
+              {renderRescueButton() ?? (
+                <span class="mono" style={{ fontSize: '10px', opacity: 0.78, flexShrink: 0 }}>
+                  CLEAR
+                </span>
+              )}
             </Fragment>
           ) : (
             <Fragment>
@@ -1633,6 +1610,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                   ? melodyFeedback.text
                   : '题目 C4–G4 · 橙点为起点，按下方琴键逐音弹出'}
               </span>
+              {renderRescueButton()}
             </Fragment>
           )}
         </div>
@@ -1646,9 +1624,10 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
         data-testid="ear-summary-card"
         style={{
           flex: 1,
+          minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
-          gap: '8px',
+          gap: '7px',
         }}
       >
         <div class="row-between">
@@ -1677,11 +1656,11 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
               style={{
                 border: '1.5px solid var(--lcd-ink)',
                 borderRadius: '3px',
-                padding: '6px 4px',
+                padding: '5px 4px',
                 textAlign: 'center',
               }}
             >
-              <div class="mono tnum" style={{ fontSize: '16px', fontWeight: 800, lineHeight: 1.1 }}>
+              <div class="mono tnum" style={{ fontSize: '15px', fontWeight: 800, lineHeight: 1.1 }}>
                 {stat.value}
               </div>
               <div style={{ fontSize: '9.5px', fontWeight: 700, opacity: 0.78, marginTop: '2px' }}>
@@ -1691,7 +1670,10 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
           ))}
         </div>
 
-        <div class="lcd-dither-box" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '3px' }}>
+        <div
+          class="lcd-dither-box"
+          style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '3px' }}
+        >
           {session.mistakes.length > 0 ? (
             <Fragment>
               <div class="mono" style={{ fontSize: '10px', fontWeight: 800 }}>
@@ -1729,32 +1711,279 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
         </div>
 
         <div class="lcd-footer">
-          {session.retryQueue.length > 0 ? (
-            <button
-              type="button"
-              class="lcd-btn"
-              onClick={handleStartMistakeReview}
-            >
-              重练错题 ({session.retryQueue.length})
-            </button>
-          ) : (
-            <span class="mono" style={{ fontSize: '10px', opacity: 0.75 }}>
-              READY FOR NEXT ROUND
-            </span>
-          )}
-          <button
-            type="button"
-            data-testid="ear-restart-btn"
-            class="lcd-btn active"
-            onClick={() => {
-              audioEngine.playMechanicalClick('switch');
-              startFreshSession(mode);
-            }}
-          >
-            再来一局
-          </button>
+          <span class="mono" style={{ fontSize: '10px', opacity: 0.78 }}>
+            {session.mistakes.length > 0 ? '点下方橙键攻克错题' : 'READY FOR NEXT ROUND'}
+          </span>
+          <span class="mono tnum" style={{ fontSize: '10px', opacity: 0.78 }}>
+            {accuracyPct}% ACC
+          </span>
         </div>
       </div>
+    );
+  };
+
+  const renderPrefsSheet = () => {
+    return (
+      <div
+        class="lcd-sheet"
+        data-testid="ear-prefs-sheet"
+        role="dialog"
+        aria-label={`${SUB_MODE_LABELS[mode]}偏好设置`}
+      >
+        <div class="lcd-sheet-head">
+          <span class="lcd-inv-tag">
+            <IconGear size={12} />
+            <span>{SUB_MODE_LABELS[mode]}偏好</span>
+          </span>
+          <button
+            type="button"
+            class="lcd-btn active"
+            data-testid="ear-prefs-done"
+            style={{ minHeight: '36px', padding: '4px 12px' }}
+            onClick={() => {
+              audioEngine.unlock();
+              audioEngine.playMechanicalClick('switch');
+              triggerHaptic('tap');
+              setPrefsOpen(false);
+            }}
+          >
+            完成
+          </button>
+        </div>
+
+        {mode === 'direction' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+            <div class="mono" style={{ fontSize: '10px', fontWeight: 800, color: 'var(--lcd-mid)' }}>
+              跨度难度
+            </div>
+            {DIRECTION_DIFFICULTIES.map((spec) => {
+              const active = difficulty === spec.id;
+              return (
+                <button
+                  key={spec.id}
+                  type="button"
+                  data-testid={`ear-diff-${spec.id}`}
+                  class={`lcd-sheet-row ${active ? 'active' : ''}`}
+                  aria-pressed={active}
+                  onClick={() => handleDifficultySelect(spec.id, true)}
+                >
+                  <span style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                    <span>{DIFFICULTY_SHORT_LABELS[spec.id]}</span>
+                    <span style={{ fontSize: '10px', opacity: 0.78, fontWeight: 600 }}>
+                      {spec.desc}
+                    </span>
+                  </span>
+                  <span class="mono">{active ? '✓' : '○'}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {mode === 'quality' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+              <div
+                class="mono"
+                style={{ fontSize: '10px', fontWeight: 800, color: 'var(--lcd-mid)' }}
+              >
+                听辨题型
+              </div>
+              {(
+                [
+                  { id: 'chord-color', label: '大小三和弦', desc: '大三明亮 / 小三柔和' },
+                  { id: 'interval-ear', label: '基础音程', desc: '纯八 / 纯五 / 大三 / 大二' },
+                ] as const
+              ).map((opt) => {
+                const active = qualityTrack === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`ear-track-${opt.id}`}
+                    class={`lcd-sheet-row ${active ? 'active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => handleQualityTrackSelect(opt.id, true)}
+                  >
+                    <span style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                      <span>{opt.label}</span>
+                      <span style={{ fontSize: '10px', opacity: 0.78, fontWeight: 600 }}>
+                        {opt.desc}
+                      </span>
+                    </span>
+                    <span class="mono">{active ? '✓' : '○'}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+              <div
+                class="mono"
+                style={{ fontSize: '10px', fontWeight: 800, color: 'var(--lcd-mid)' }}
+              >
+                演奏方式
+              </div>
+              {(
+                [
+                  { id: 'arpeggio', label: '琶音分解', desc: '逐音展开，更易听清层次' },
+                  { id: 'block', label: '柱式齐奏', desc: '同时发声，贴近实战伴奏' },
+                ] as const
+              ).map((opt) => {
+                const active = playbackStyle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`ear-style-${opt.id}`}
+                    class={`lcd-sheet-row ${active ? 'active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => handlePlaybackStyleSelect(opt.id)}
+                  >
+                    <span style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                      <span>{opt.label}</span>
+                      <span style={{ fontSize: '10px', opacity: 0.78, fontWeight: 600 }}>
+                        {opt.desc}
+                      </span>
+                    </span>
+                    <span class="mono">{active ? '✓' : '○'}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {mode === 'melody' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+            <div class="mono" style={{ fontSize: '10px', fontWeight: 800, color: 'var(--lcd-mid)' }}>
+              音名显示
+            </div>
+            {(
+              [
+                { id: 'both', label: '音名+唱名', desc: 'C / Do 双标对照' },
+                { id: 'letter', label: '仅音名', desc: 'C D E F G 字母音名' },
+                { id: 'solfege', label: '仅唱名', desc: 'Do Re Mi Fa Sol 唱名' },
+              ] as const
+            ).map((opt) => {
+              const active = prefs.displayMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`ear-display-${opt.id}`}
+                  class={`lcd-sheet-row ${active ? 'active' : ''}`}
+                  aria-pressed={active}
+                  onClick={() => handleDisplayModeSelect(opt.id)}
+                >
+                  <span style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                    <span>{opt.label}</span>
+                    <span style={{ fontSize: '10px', opacity: 0.78, fontWeight: 600 }}>
+                      {opt.desc}
+                    </span>
+                  </span>
+                  <span class="mono">{active ? '✓' : '○'}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderActionBar = () => {
+    if (session.finished) {
+      const hasMistakes = session.mistakes.length > 0 && session.retryQueue.length > 0;
+      return (
+        <ActionBar>
+          <ActionButton
+            variant="secondary"
+            icon="↻"
+            label="再来一局"
+            testId="ear-restart-btn"
+            onClick={() => startFreshSession(mode)}
+          />
+          {hasMistakes ? (
+            <ActionButton
+              variant="primary"
+              label={`错题重练 (${session.mistakes.length})`}
+              testId="ear-retry-mistakes"
+              onClick={handleStartMistakeReview}
+            />
+          ) : (
+            <ActionButton
+              variant="primary"
+              label="再练 10 题"
+              testId="ear-restart-primary-btn"
+              onClick={() => startFreshSession(mode)}
+            />
+          )}
+        </ActionBar>
+      );
+    }
+
+    if (isQuestionAnswered) {
+      return (
+        <ActionBar>
+          <ActionButton
+            variant="secondary"
+            icon={<IconVolumeOn />}
+            label="再听一遍"
+            testId="ear-replay-btn"
+            onClick={() => playQuestionAudio(question)}
+          />
+          <ActionButton
+            variant="primary"
+            label={isLastQuestion ? '查看结算 →' : '下一题 →'}
+            testId="ear-next-btn"
+            onClick={handleAdvanceNext}
+          />
+        </ActionBar>
+      );
+    }
+
+    const secondaryLabel =
+      mode === 'direction'
+        ? `难度：${DIFFICULTY_SHORT_LABELS[difficulty]}`
+        : mode === 'quality'
+          ? qualityTrack === 'chord-color'
+            ? '题型：三和弦'
+            : '题型：音程'
+          : '重头再试';
+
+    const handleSecondaryClick = () => {
+      if (mode === 'direction') {
+        const nextIdx = (DIFFICULTY_ORDER.indexOf(difficulty) + 1) % DIFFICULTY_ORDER.length;
+        const nextDiff = DIFFICULTY_ORDER[nextIdx]!;
+        startFreshSession('direction', nextDiff, qualityTrack);
+        return;
+      }
+      if (mode === 'quality') {
+        const nextTrack: QualitySubTrack =
+          qualityTrack === 'chord-color' ? 'interval-ear' : 'chord-color';
+        startFreshSession('quality', difficulty, nextTrack);
+        return;
+      }
+      handleResetMelodyInput();
+    };
+
+    return (
+      <ActionBar>
+        <ActionButton
+          variant="secondary"
+          label={secondaryLabel}
+          testId="ear-secondary-btn"
+          onClick={handleSecondaryClick}
+        />
+        <ActionButton
+          variant="primary"
+          icon={<IconVolumeOn />}
+          label="重听本题"
+          testId="ear-play-btn"
+          onClick={() => playQuestionAudio(question)}
+        />
+      </ActionBar>
     );
   };
 
@@ -1767,10 +1996,10 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
       ];
       return (
         <LowerHardwareDeck
-          leftLabel="MOD-C · BRAUN ACTION SWITCHES"
-          rightLabel={dirReveal ? (dirReveal.evalResult.correct ? 'PASS' : 'MISS') : 'PITCH COMPARE'}
+          leftLabel="MOD-C · ACTION SWITCHES"
+          rightLabel="音高对比"
         >
-          <div class="pk-switch-grid">
+          <div class="pk-ear-switches">
             {options.map((opt) => {
               const isChosen = dirReveal?.chosen === opt.id;
               const isExpected = dirReveal?.evalResult.expected === opt.id;
@@ -1814,10 +2043,10 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
       const isChordTrack = question.choices.length === 2;
       return (
         <LowerHardwareDeck
-          leftLabel="MOD-C · BRAUN ACTION SWITCHES"
-          rightLabel={isChordTrack ? 'CHORD COLOR' : 'INTERVAL ID'}
+          leftLabel="MOD-C · ACTION SWITCHES"
+          rightLabel="明暗与音程"
         >
-          <div class={`pk-switch-grid ${isChordTrack ? 'cols-2' : 'cols-4'}`}>
+          <div class={`pk-ear-switches ${isChordTrack ? 'cols-2' : 'cols-4'}`}>
             {question.choices.map((choice) => {
               const isChosen = qualReveal?.chosen === choice.id;
               const isExpected = qualReveal?.evalResult.expected === choice.id;
@@ -1872,7 +2101,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
     const preferFlat = melodyQ ? melodyQ.notes.some((n) => n.accidental === -1) : false;
 
     return (
-      <LowerHardwareDeck leftLabel="MOD-A · MECHANICAL KEYBED" rightLabel="C4–C5 · 8 KEYS">
+      <LowerHardwareDeck leftLabel="MOD-A · KEYBED" rightLabel="C4–C5 模弹">
         <PianoKeyboard
           startMidi={60}
           whiteKeyCount={8}
@@ -1890,108 +2119,150 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
 
   return (
     <Fragment>
-      {/* Zone 2: Stepped Dark Bezel Well + 1-Bit Sharp Reflective LCD */}
-      <section class="pk-screen-well">
-        <div class="pk-bezel-bar">
-          <span>SHARP MEMORY LCD · 1-BIT</span>
-          <span>EAR SONAR</span>
-        </div>
-
-        <div class="pk-lcd">
-          {props.shutterTick ? <div key={props.shutterTick} class="pk-lcd-shutter" /> : null}
-
-          <div class="lcd-statusbar">
-            <div class="lcd-subtabs" role="tablist" aria-label="听觉训练模式">
-              {EAR_MODES.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === item.id}
-                  data-testid={`ear-sub-${item.id}`}
-                  class={`lcd-btn ${mode === item.id ? 'active' : ''}`}
-                  style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
-                  onClick={() => handleModeSelect(item.id)}
-                >
-                  {SUB_MODE_LABELS[item.id]}
-                </button>
-              ))}
-            </div>
-            <span class="mono tnum" style={{ flexShrink: 0, fontSize: '11px' }}>
-              {session.finished ? 'DONE' : `${currentNum}/${totalNum}`}
-            </span>
-          </div>
-
-          {prefs.muted && (
-            <div
-              data-testid="ear-mute-banner"
-              role="alert"
-              style={{
-                background: 'var(--lcd-ink)',
-                color: 'var(--lcd-bg)',
-                borderRadius: '3px',
-                padding: '4px 8px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '8px',
-                textShadow: 'none',
-              }}
-            >
-              <button
-                type="button"
-                style={{
-                  width: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: '11px',
-                  fontWeight: 800,
-                  color: 'var(--lcd-bg)',
-                }}
-                onClick={() => {
-                  audioEngine.setMuted(false);
-                  audioEngine.unlock();
-                  audioEngine.playMechanicalClick('switch');
-                  onUpdatePrefs({ muted: false });
-                }}
-              >
-                <span>静音中 · 点击开启声音</span>
-                <span class="mono">[ON]</span>
-              </button>
-            </div>
-          )}
-
-          {session.finished ? (
-            renderSummaryLcd()
-          ) : (
-            <Fragment>
-              {question.kind === 'direction' && renderDirectionLcd(question)}
-              {question.kind === 'quality' && renderQualityLcd(question)}
-              {question.kind === 'melody' && renderMelodyLcd(question)}
-            </Fragment>
-          )}
-        </div>
-      </section>
-
-      {/* Zone 3: Braun ET66 Control Strip */}
-      <BraunControlStrip
+      {/* Zone 2: Ergonomics-First ScreenWell + 1-Bit Sharp Reflective LCD + LED Lip */}
+      <ScreenWell
+        shutterTick={props.shutterTick}
+        flashKey={winFlashTick}
         combo={session.streak}
         comboSweep={comboSweep}
-        rockerLabel={rockerLabel}
-        onRockerMinus={handleRockerMinus}
-        onRockerPlus={handleRockerPlus}
-        actionLabel={actionLabel}
-        actionTestId="ear-play-btn"
-        onAction={handleOrangeAction}
-        muted={prefs.muted}
-        onToggleMute={() => {
-          const nextMuted = !prefs.muted;
-          audioEngine.setMuted(nextMuted);
-          if (!nextMuted) audioEngine.unlock();
-          onUpdatePrefs({ muted: nextMuted });
-        }}
-      />
+      >
+        {/* Top Mode Tabs (≥36px) + Compact ⚙ Prefs Button (≥36×36px) */}
+        <div
+          class="lcd-statusbar"
+          style={{ gap: '6px', paddingBottom: '5px', flexShrink: 0 }}
+        >
+          <div
+            role="tablist"
+            aria-label="听觉训练模式"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, 1fr)',
+              gap: '6px',
+            }}
+          >
+            {EAR_MODES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={mode === item.id}
+                data-testid={`ear-sub-${item.id}`}
+                class={`lcd-btn ${mode === item.id ? 'active' : ''}`}
+                style={{ minHeight: '36px', padding: '4px 6px', width: '100%' }}
+                onClick={() => handleModeSelect(item.id)}
+              >
+                {SUB_MODE_LABELS[item.id]}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            data-testid="ear-prefs-btn"
+            class={`lcd-btn ${prefsOpen ? 'active' : ''}`}
+            aria-label="训练偏好设置"
+            aria-expanded={prefsOpen}
+            style={{ minHeight: '36px', minWidth: '36px', padding: '0 8px', flexShrink: 0 }}
+            onClick={() => {
+              audioEngine.unlock();
+              audioEngine.playMechanicalClick('switch');
+              triggerHaptic('tap');
+              setPrefsOpen((open) => !open);
+            }}
+          >
+            <IconGear size={15} />
+          </button>
+        </div>
+
+        {/* 7px Crisp Pixel Progress Bar + Compact Question Counter */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <PixelProgressBar current={session.answeredCount} total={session.totalQuestions} />
+          </div>
+          <span
+            class="mono tnum"
+            style={{ fontSize: '10px', fontWeight: 800, flexShrink: 0, lineHeight: 1 }}
+          >
+            {session.finished ? 'DONE' : `${currentNum}/${totalNum}`}
+          </span>
+        </div>
+
+        {/* Mute Warning Banner (≥36px unmute button) */}
+        {prefs.muted && (
+          <div
+            data-testid="ear-mute-banner"
+            role="alert"
+            style={{
+              background: 'var(--lcd-ink)',
+              color: 'var(--lcd-bg)',
+              borderRadius: '3px',
+              padding: '2px 2px 2px 8px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              textShadow: 'none',
+              flexShrink: 0,
+            }}
+          >
+            <span style={{ fontSize: '11px', fontWeight: 800 }}>静音中 · 需开声作答</span>
+            <button
+              type="button"
+              data-testid="ear-unmute-btn"
+              style={{
+                minHeight: '36px',
+                padding: '0 10px',
+                borderRadius: '2px',
+                background: 'var(--lcd-bg)',
+                color: 'var(--lcd-ink)',
+                fontSize: '11px',
+                fontWeight: 800,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+              onClick={() => {
+                audioEngine.setMuted(false);
+                audioEngine.unlock();
+                audioEngine.playMechanicalClick('switch');
+                triggerHaptic('tap');
+                onUpdatePrefs({ muted: false });
+              }}
+            >
+              立即开启声音
+            </button>
+          </div>
+        )}
+
+        {/* Decision-Moment Payoff (visible only before first answer of session) */}
+        {showPayoff && (
+          <div class="lcd-payoff" data-testid="ear-payoff" style={{ flexShrink: 0 }}>
+            {MODE_PAYOFF[mode]}
+          </div>
+        )}
+
+        {session.finished ? (
+          renderSummaryLcd()
+        ) : (
+          <Fragment>
+            {question.kind === 'direction' && renderDirectionLcd(question)}
+            {question.kind === 'quality' && renderQualityLcd(question)}
+            {question.kind === 'melody' && renderMelodyLcd(question)}
+          </Fragment>
+        )}
+
+        {prefsOpen && renderPrefsSheet()}
+      </ScreenWell>
+
+      {/* Zone 3: Tactile Braun ActionBar (explicit verbs, 48px/44px floor) */}
+      {renderActionBar()}
 
       {/* Zone 4: Swappable Lower Hardware Deck */}
       {renderLowerDeck()}

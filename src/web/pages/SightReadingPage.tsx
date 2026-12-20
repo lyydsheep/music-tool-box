@@ -31,21 +31,42 @@ import {
 import { StaffNoteInput } from '../../core/engraving/staffLayout';
 import { audioEngine } from '../../adapters/audio';
 import { triggerHaptic } from '../../adapters/haptics';
+import { TheoryCardId } from '../../core/catalog/theoryCards';
 import { UserPreferences } from '../../adapters/preferences';
-import { BraunControlStrip, LowerHardwareDeck } from '../components/HandheldShell';
-import { BlackGroupDiagram, RegisterMiniMap } from '../components/LcdWidgets';
+import {
+  ActionBar,
+  ActionButton,
+  LowerHardwareDeck,
+  ScreenWell,
+} from '../components/HandheldShell';
+import {
+  BlackGroupDiagram,
+  PixelProgressBar,
+  RegisterMiniMap,
+} from '../components/LcdWidgets';
 import { StaffView } from '../components/StaffView';
 import { PianoKeyboard } from '../components/PianoKeyboard';
+import { IconGear, IconVolumeOn } from '../components/Icons';
 
 export interface SightReadingPageProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
-  onOpenTheoryCard: (cardId: string) => void;
+  onOpenTheoryCard?: (cardId: string) => void;
+  onNavigate?: (target: { tab: 'sight' | 'rhythm' | 'ear' | 'theory'; targetId?: string }) => void;
+  onActiveGuideChange?: (cardId: TheoryCardId) => void;
+  initialStageId?: string;
+  initialSubTab?: string;
+  navNonce?: number;
   shutterTick?: number;
 }
 
+type SightPracticeMode = SessionMode | 'free';
+
 const DEFAULT_STAGE_ID: SightStageId = 'L2';
 const SPRINT_DURATION_SEC = 60;
+
+const STARTER_STAGES = SIGHT_STAGES.filter((s) => s.tier === 'starter');
+const ADVANCED_STAGES = SIGHT_STAGES.filter((s) => s.tier === 'advanced');
 
 const SINGLE_NOTE_LOOKAHEAD_STAGES: ReadonlySet<SightStageId> = new Set([
   'L2',
@@ -78,14 +99,6 @@ const STAGE_SHORT_TITLE: Record<SightStageId, string> = {
   CHD: '三和弦',
 };
 
-const STAGE_RANGE_HINT: Partial<Record<SightStageId, string>> = {
-  L0: '黑键分组 · 定位白键',
-  L2: '高音 C4–G4 五指位',
-  L3: '高音 C4–C5 全白键',
-  L4: '低音 F3–C4 五指位',
-  L5: '低音 C3–C4 全白键',
-};
-
 const TREBLE_SHORT_ANCHORS: readonly Pitch[] = [
   makePitch('C', 4),
   makePitch('G', 4),
@@ -108,17 +121,22 @@ const WHITE_LANDMARK_SHORT: Record<Letter, string> = {
   B: '3黑键最右白键 → B（Si）',
 };
 
+function isValidSightStageId(id: string | undefined): id is SightStageId {
+  return Boolean(id && SIGHT_STAGES.some((s) => s.id === id));
+}
+
 function createInitialSession(
   stageId: SightStageId,
-  mode: SessionMode,
+  practiceMode: SightPracticeMode,
 ): SessionState<SightQuestion> {
+  const engineMode: SessionMode = practiceMode === '60s-sprint' ? '60s-sprint' : '10-quiz';
   return createSession<SightQuestion>({
     exerciseId: stageId,
-    mode,
+    mode: engineMode,
     firstQuestion: generateSightQuestion(stageId),
     showIntro: false,
     nowMs: Date.now(),
-    totalQuestions: 10,
+    totalQuestions: practiceMode === 'free' ? Infinity : 10,
   });
 }
 
@@ -146,13 +164,23 @@ function computeKeyboardEndMidi(startMidi: number, whiteKeyCount: number): numbe
 }
 
 export function SightReadingPage(props: SightReadingPageProps) {
-  const [mode, setMode] = useState<SessionMode>('10-quiz');
-  const [activeStageId, setActiveStageId] = useState<SightStageId>(DEFAULT_STAGE_ID);
+  const initialStage: SightStageId = isValidSightStageId(props.initialStageId)
+    ? props.initialStageId
+    : DEFAULT_STAGE_ID;
+
+  const [practiceMode, setPracticeMode] = useState<SightPracticeMode>('10-quiz');
+  const [activeStageId, setActiveStageId] = useState<SightStageId>(initialStage);
   const [session, setSession] = useState<SessionState<SightQuestion>>(() =>
-    createInitialSession(DEFAULT_STAGE_ID, '10-quiz'),
+    createInitialSession(initialStage, '10-quiz'),
   );
   const [stagePickerOpen, setStagePickerOpen] = useState<boolean>(false);
+  const [prefsOpen, setPrefsOpen] = useState<boolean>(false);
+  const [advancedStagesOpen, setAdvancedStagesOpen] = useState<boolean>(
+    () => getSightStage(initialStage).tier === 'advanced',
+  );
   const [localShutter, setLocalShutter] = useState<number>(0);
+  const [winFlashTick, setWinFlashTick] = useState<number>(0);
+  const [consecutiveMisses, setConsecutiveMisses] = useState<number>(0);
   const [sprintRemainingSec, setSprintRemainingSec] = useState<number>(SPRINT_DURATION_SEC);
   const [phraseCursor, setPhraseCursor] = useState<number>(0);
   const [collectedMidis, setCollectedMidis] = useState<number[]>([]);
@@ -160,7 +188,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
   const [peekLabels, setPeekLabels] = useState<boolean>(false);
   const [lookaheadEnabled, setLookaheadEnabled] = useState<boolean>(false);
   const [lookaheadQueue, setLookaheadQueue] = useState<SightQuestion[]>(() =>
-    createLookaheadQueue(DEFAULT_STAGE_ID, session.currentQuestion.mistakeKey),
+    createLookaheadQueue(initialStage, session.currentQuestion.mistakeKey),
   );
   const [comboSweep, setComboSweep] = useState<boolean>(false);
   const [hintDotMidis, setHintDotMidis] = useState<number[]>([]);
@@ -177,6 +205,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
   const flashTimerRef = useRef<number | null>(null);
   const sweepTimerRef = useRef<number | null>(null);
   const hintDotTimerRef = useRef<number | null>(null);
+  const lastNavNonceRef = useRef<number | undefined>(props.navNonce);
 
   sessionRef.current = session;
   lookaheadEnabledRef.current = lookaheadEnabled;
@@ -242,6 +271,12 @@ export function SightReadingPage(props: SightReadingPageProps) {
     };
   }, []);
 
+  // Sync top-header 📖 原理 button to the active stage's exact theory lesson.
+  useEffect(() => {
+    const activeStage = getSightStage(activeStageId);
+    props.onActiveGuideChange?.(activeStage.theoryCardId as TheoryCardId);
+  }, [activeStageId, props.onActiveGuideChange]);
+
   const finishSprintNow = () => {
     const cur = sessionRef.current;
     if (cur.mode !== '60s-sprint' || cur.phase === 'round-summary') return;
@@ -293,10 +328,10 @@ export function SightReadingPage(props: SightReadingPageProps) {
 
   const startStage = (
     stageId: SightStageId,
-    overrideMode?: SessionMode,
-    options?: { keepPickerOpen?: boolean; withShutter?: boolean },
+    overrideMode?: SightPracticeMode,
+    options?: { keepPickerOpen?: boolean; keepPrefsOpen?: boolean; withShutter?: boolean },
   ) => {
-    const selectedMode = overrideMode ?? mode;
+    const selectedMode = overrideMode ?? practiceMode;
     const now = Date.now();
 
     clearFlashTimer();
@@ -304,15 +339,17 @@ export function SightReadingPage(props: SightReadingPageProps) {
     setComboSweep(false);
     setFlashCorrect(null);
     setPeekLabels(false);
+    setConsecutiveMisses(0);
     resetQuestionProgress();
 
+    const engineMode: SessionMode = selectedMode === '60s-sprint' ? '60s-sprint' : '10-quiz';
     const nextSession = createSession<SightQuestion>({
       exerciseId: stageId,
-      mode: selectedMode,
+      mode: engineMode,
       firstQuestion: generateSightQuestion(stageId),
       showIntro: false,
       nowMs: now,
-      totalQuestions: 10,
+      totalQuestions: selectedMode === 'free' ? Infinity : 10,
     });
 
     if (selectedMode === '60s-sprint') {
@@ -328,36 +365,95 @@ export function SightReadingPage(props: SightReadingPageProps) {
     setLookaheadQueue(nextQueue);
 
     setActiveStageId(stageId);
+    if (getSightStage(stageId).tier === 'advanced') {
+      setAdvancedStagesOpen(true);
+    }
     setSession(nextSession);
     sessionRef.current = nextSession;
     if (!options?.keepPickerOpen) {
       setStagePickerOpen(false);
+    }
+    if (!options?.keepPrefsOpen) {
+      setPrefsOpen(false);
     }
     if (options?.withShutter !== false) {
       setLocalShutter((n) => n + 1);
     }
   };
 
-  const handleSelectMode = (nextMode: SessionMode) => {
+  // Honor cross-cartridge navigation (e.g. Theory Lesson -> Sight L0) whenever navNonce increments.
+  useEffect(() => {
+    if (props.navNonce === undefined || props.navNonce === lastNavNonceRef.current) return;
+    lastNavNonceRef.current = props.navNonce;
+    if (isValidSightStageId(props.initialStageId)) {
+      startStage(props.initialStageId, practiceMode, {
+        keepPickerOpen: false,
+        keepPrefsOpen: false,
+        withShutter: false,
+      });
+    }
+  }, [props.initialStageId, props.navNonce]);
+
+  const handleCyclePracticeMode = () => {
     audioEngine.unlock();
     audioEngine.playMechanicalClick('switch');
     triggerHaptic('tap');
-    setMode(nextMode);
-    startStage(activeStageId, nextMode, { keepPickerOpen: true, withShutter: false });
+    const order: SightPracticeMode[] = ['10-quiz', '60s-sprint', 'free'];
+    const nextMode = order[(order.indexOf(practiceMode) + 1) % order.length]!;
+    setPracticeMode(nextMode);
+    startStage(activeStageId, nextMode, {
+      keepPickerOpen: false,
+      keepPrefsOpen: true,
+      withShutter: false,
+    });
   };
 
   const handleSelectStageFromPicker = (stageId: SightStageId) => {
     audioEngine.unlock();
     audioEngine.playMechanicalClick('cartridge');
     triggerHaptic('tap');
-    startStage(stageId, mode, { keepPickerOpen: false, withShutter: true });
+    startStage(stageId, practiceMode, {
+      keepPickerOpen: false,
+      keepPrefsOpen: false,
+      withShutter: true,
+    });
   };
 
   const handleStepStage = (delta: -1 | 1) => {
     const idx = SIGHT_STAGES.findIndex((s) => s.id === activeStageId);
     const nextIdx = (idx + delta + SIGHT_STAGES.length) % SIGHT_STAGES.length;
     const nextStage = SIGHT_STAGES[nextIdx]!;
-    startStage(nextStage.id, mode, { keepPickerOpen: false, withShutter: true });
+    startStage(nextStage.id, practiceMode, {
+      keepPickerOpen: false,
+      keepPrefsOpen: false,
+      withShutter: true,
+    });
+  };
+
+  const handleToggleStagePicker = () => {
+    setPrefsOpen(false);
+    setStagePickerOpen((v) => !v);
+  };
+
+  const handleTogglePrefs = () => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    setStagePickerOpen(false);
+    setPrefsOpen((prev) => {
+      const next = !prev;
+      if (
+        !next &&
+        practiceMode === '60s-sprint' &&
+        sessionRef.current.correctCount === 0 &&
+        sessionRef.current.wrongCount === 0 &&
+        sessionRef.current.phase !== 'round-summary'
+      ) {
+        sprintEndsAtRef.current = Date.now() + SPRINT_DURATION_SEC * 1000;
+        setSprintRemainingSec(SPRINT_DURATION_SEC);
+      }
+      return next;
+    });
   };
 
   const buildNextQuestion = (
@@ -397,6 +493,8 @@ export function SightReadingPage(props: SightReadingPageProps) {
 
     resetQuestionProgress();
     setPeekLabels(false);
+    setConsecutiveMisses(0);
+    setWinFlashTick((t) => t + 1);
     triggerFlash(flashText, flashMidis);
 
     const updated = wasRetry
@@ -417,8 +515,12 @@ export function SightReadingPage(props: SightReadingPageProps) {
     const cur = sessionRef.current;
     audioEngine.unlock();
 
-    // Keep the mechanical keybed playable even when picker or summary is open.
-    if (stagePickerOpen || (cur.phase !== 'active' && cur.phase !== 'wrong-retry')) {
+    // Keep the mechanical keybed playable even when overlays or summary are open.
+    if (
+      stagePickerOpen ||
+      prefsOpen ||
+      (cur.phase !== 'active' && cur.phase !== 'wrong-retry')
+    ) {
       audioEngine.playNote(midi, { durationSec: 0.72, velocity: 0.8, mechanicalClick: true });
       triggerHaptic('tap');
       return;
@@ -456,6 +558,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
       audioEngine.playNote(midi, { durationSec: 0.36, velocity: 0.36, mechanicalClick: true });
       triggerHaptic('error');
       hadWrongInQuestionRef.current = true;
+      setConsecutiveMisses((n) => n + 1);
       clearFlashTimer();
       clearHintDots();
       setFlashCorrect(null);
@@ -476,6 +579,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
     if (evalRes.status === 'progress') {
       audioEngine.playNote(midi, { durationSec: 0.72, velocity: 0.8, mechanicalClick: true });
       triggerHaptic('tap');
+      setConsecutiveMisses(0);
       clearHintDots();
 
       if (q.kind === 'phrase') {
@@ -560,6 +664,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
     } else if (res.feedback) {
       triggerHaptic('error');
       hadWrongInQuestionRef.current = true;
+      setConsecutiveMisses((n) => n + 1);
       clearFlashTimer();
       clearHintDots();
       setFlashCorrect(null);
@@ -584,7 +689,9 @@ export function SightReadingPage(props: SightReadingPageProps) {
     clearSweepTimer();
     setComboSweep(false);
     setFlashCorrect(null);
+    setConsecutiveMisses(0);
     setStagePickerOpen(false);
+    setPrefsOpen(false);
     resetQuestionProgress();
     lookaheadQueueRef.current = [];
     setLookaheadQueue([]);
@@ -595,15 +702,11 @@ export function SightReadingPage(props: SightReadingPageProps) {
     setLocalShutter((n) => n + 1);
   };
 
-  const handleBraunAction = () => {
+  const handlePlayHint = () => {
     const cur = sessionRef.current;
-    if (cur.phase === 'round-summary') {
-      startStage(activeStageId, mode, { keepPickerOpen: false, withShutter: true });
-      return;
-    }
-    if (stagePickerOpen) {
-      setStagePickerOpen(false);
-    }
+    if (cur.phase === 'round-summary') return;
+    if (stagePickerOpen) setStagePickerOpen(false);
+    if (prefsOpen) setPrefsOpen(false);
 
     const q = cur.currentQuestion;
     const stage = getSightStage(activeStageId);
@@ -613,7 +716,11 @@ export function SightReadingPage(props: SightReadingPageProps) {
 
     let dotMidis: number[] = [];
     if (q.kind === 'interval' && q.anchorPitch && q.pitches[1]) {
-      audioEngine.playNote(q.anchorPitch.midi, { durationSec: 0.72, velocity: 0.8 });
+      audioEngine.playChord([q.anchorPitch.midi, q.pitches[1].midi], {
+        arpeggiateMs: 220,
+        durationSec: 0.72,
+        velocity: 0.8,
+      });
       dotMidis = [q.pitches[1].midi];
     } else if (q.kind === 'phrase') {
       const expected = q.pitches[phraseCursorRef.current] ?? q.pitches[0]!;
@@ -685,6 +792,13 @@ export function SightReadingPage(props: SightReadingPageProps) {
     }
   };
 
+  const handleToggleDualRow = () => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    props.onUpdatePrefs({ dualRowGrandStaff: !props.prefs.dualRowGrandStaff });
+  };
+
   const stage = getSightStage(activeStageId);
   const q = session.currentQuestion;
   const isDualRow = Boolean(stage.supportsDualRowToggle) && props.prefs.dualRowGrandStaff;
@@ -702,7 +816,9 @@ export function SightReadingPage(props: SightReadingPageProps) {
         session.questionIndex + 3,
       );
     } else {
-      const remaining = Math.max(0, session.totalQuestions - 1 - session.questionIndex);
+      const remaining = Number.isFinite(session.totalQuestions)
+        ? Math.max(0, session.totalQuestions - 1 - session.questionIndex)
+        : 2;
       upcomingLookahead = lookaheadQueue.slice(0, Math.min(2, remaining));
     }
   }
@@ -805,21 +921,26 @@ export function SightReadingPage(props: SightReadingPageProps) {
                 : '高音音域定位';
 
   let staffWidth: number | undefined;
+  let staffHeight: number | undefined;
   let staffMaxHeight: number | undefined;
-  if (isLookaheadStage) {
+  if (stage.id === 'INT') {
+    staffWidth = 390;
+    staffHeight = 144;
+    staffMaxHeight = 124;
+  } else if (isLookaheadStage) {
     staffWidth = lookaheadEnabled ? 296 : 266;
-    staffMaxHeight = 172;
+    staffMaxHeight = 166;
   } else if (stage.id === 'L7') {
     staffWidth = 266;
-    staffMaxHeight = 172;
+    staffMaxHeight = 166;
   } else if (stage.id === 'PHR') {
     staffWidth = 304;
-    staffMaxHeight = 174;
+    staffMaxHeight = 168;
   } else if (stage.id === 'CHD') {
     staffWidth = 276;
-    staffMaxHeight = 174;
+    staffMaxHeight = 168;
   } else if (q.staffMode === 'grand') {
-    staffMaxHeight = 196;
+    staffMaxHeight = 188;
   }
 
   const labelsFaded =
@@ -828,38 +949,51 @@ export function SightReadingPage(props: SightReadingPageProps) {
     session.phase !== 'wrong-retry' &&
     !peekLabels;
 
+  const deckLeftLabel = 'MOD-A · KEYBED';
   const deckRightLabel =
-    props.prefs.hintLevel === 'bare'
-      ? '键标: 关闭'
-      : props.prefs.hintLevel === 'guided'
-        ? '键标: 仅C4'
-        : labelsFaded
-          ? '键标: 自动淡出'
-          : '键标: 显示';
+    stage.id === 'L0'
+      ? '2黑键找C · 3黑键找F'
+      : stage.id === 'L4' || stage.id === 'L5'
+        ? 'C3–C4 低音区'
+        : stage.id === 'L6'
+          ? isDualRow
+            ? 'C3–C5 双排双手'
+            : '单排同音名 · ⚙可切双排'
+          : stage.id === 'L1' && isDualRow
+            ? 'C3–C5 双排双手'
+            : stage.id === 'L7' && q.clef === 'bass'
+              ? 'C3–C4 低音区'
+              : stage.id === 'CHD'
+                ? 'C4–E5 高音区'
+                : 'C4–C5 高音区';
 
-  const curNum = String(Math.min(session.questionIndex + 1, session.totalQuestions)).padStart(2, '0');
-  const totNum = String(session.totalQuestions).padStart(2, '0');
+  const isFiniteQuiz = Number.isFinite(session.totalQuestions);
+  const curNum = isFiniteQuiz
+    ? String(Math.min(session.questionIndex + 1, session.totalQuestions)).padStart(2, '0')
+    : '01';
+  const totNum = isFiniteQuiz ? String(session.totalQuestions).padStart(2, '0') : '10';
   const progressText = session.isMistakePractice
     ? `错${curNum}/${totNum}`
-    : session.mode === '60s-sprint'
-      ? `${sprintRemainingSec}s·${session.correctCount}`
-      : `${curNum}/${totNum}`;
+    : practiceMode === '60s-sprint'
+      ? `${sprintRemainingSec}s`
+      : practiceMode === 'free'
+        ? `自由·${session.correctCount}`
+        : `${curNum}/${totNum}`;
 
-  const displayBtnLabel =
+  const practiceModeLabel =
+    practiceMode === '10-quiz' ? '10 题' : practiceMode === '60s-sprint' ? '60s 冲刺' : '自由';
+  const displayModeLabel =
     props.prefs.displayMode === 'both'
-      ? 'C·Do'
+      ? '音名+唱名'
       : props.prefs.displayMode === 'letter'
-        ? 'C'
-        : 'Do';
-
-  const hintBtnLabel =
-    props.prefs.hintLevel === 'bare'
-      ? '键标:关'
+        ? '仅音名'
+        : '仅唱名';
+  const hintLevelLabel =
+    props.prefs.hintLevel === 'beginner'
+      ? '全标注'
       : props.prefs.hintLevel === 'guided'
-        ? '键标:C4'
-        : labelsFaded
-          ? '键标:淡'
-          : '键标:全';
+        ? '仅 C 锚点'
+        : '盲弹';
 
   const shutterKey = (props.shutterTick ?? 0) * 1000 + localShutter;
 
@@ -867,446 +1001,184 @@ export function SightReadingPage(props: SightReadingPageProps) {
   const accuracy =
     totalAttempts === 0 ? 0 : Math.round((session.correctCount / totalAttempts) * 100);
   const avgMs = averageReactionMs(session.reactionTimesMs);
+  const isSummary = session.phase === 'round-summary';
+
+  // Compact non-interactive telemetry pill only when stage carries live musical metadata.
+  let stageTelemetry: string | null = null;
+  if (stage.id === 'L7') {
+    stageTelemetry = formatKeySigBadge(q.keySignature);
+  } else if (stage.id === 'PHR') {
+    stageTelemetry = `连弹进度 ${phraseCursor}/${q.pitches.length}`;
+  } else if (stage.id === 'CHD') {
+    stageTelemetry = `三和弦收集 ${collectedMidis.length}/3`;
+  } else if (stage.supportsDualRowToggle && isDualRow) {
+    stageTelemetry = '双排精确八度 · 上高音 / 下低音';
+  } else if (isLookaheadStage && lookaheadEnabled) {
+    stageTelemetry = '3 音预读已开 · 仅弹框内当前音';
+  }
 
   return (
     <>
-      {/* Zone 2: Stepped Dark Bezel + 1-Bit Reflective Sharp Memory LCD */}
-      <section class="pk-screen-well">
-        <div class="pk-bezel-bar">
-          <span>SHARP MEMORY LCD · 1-BIT</span>
-          <span>ZERO GLARE</span>
+      {/* Zone 2: Ergonomics-First ScreenWell + 1-Bit Sharp LCD + Embedded 3.5px LED Lip */}
+      <ScreenWell
+        shutterTick={shutterKey}
+        flashKey={winFlashTick}
+        combo={session.streak}
+        comboSweep={comboSweep}
+        lcdTestId="sight-lcd"
+      >
+        {/* Crisp min-height: 36px LCD Top Bar — zero 20-22px micro-buttons */}
+        <div class="lcd-statusbar" style={{ minHeight: '36px' }}>
+          <button
+            type="button"
+            class="lcd-btn active"
+            data-testid="sight-stage-picker-btn"
+            aria-expanded={stagePickerOpen}
+            onClick={() => {
+              audioEngine.unlock();
+              audioEngine.playMechanicalClick('switch');
+              triggerHaptic('tap');
+              handleToggleStagePicker();
+            }}
+            style={{
+              minHeight: '36px',
+              padding: '4px 8px',
+              flex: 1,
+              minWidth: 0,
+              justifyContent: 'space-between',
+            }}
+          >
+            <span
+              class="tnum"
+              style={{
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {stage.badge} {STAGE_SHORT_TITLE[stage.id]} · {progressText}
+            </span>
+            <span aria-hidden="true" style={{ flexShrink: 0, fontSize: '10px' }}>
+              {stagePickerOpen ? '▴' : '▾'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class={`lcd-btn ${prefsOpen ? 'active' : ''}`}
+            data-testid="sight-prefs-btn"
+            aria-expanded={prefsOpen}
+            aria-label="打开识谱偏好设置"
+            style={{ minHeight: '36px', padding: '4px 10px', flexShrink: 0 }}
+            onClick={handleTogglePrefs}
+          >
+            <IconGear />
+            <span>偏好</span>
+          </button>
         </div>
 
-        <div class="pk-lcd">
-          {shutterKey > 0 ? <div key={shutterKey} class="pk-lcd-shutter" /> : null}
+        {/* Sleek 7px 1-bit PixelProgressBar in 10-quiz / mistake-review mode */}
+        {!isSummary && isFiniteQuiz && (
+          <PixelProgressBar
+            current={session.questionIndex}
+            total={session.totalQuestions}
+            ariaLabel={`本局进度 ${session.questionIndex} / ${session.totalQuestions}`}
+          />
+        )}
 
-          {/* 1-Bit LCD Top Status Bar */}
-          <div class="lcd-statusbar">
-            <button
-              type="button"
-              class="lcd-inv-tag"
-              data-testid="sight-stage-picker-btn"
-              aria-expanded={stagePickerOpen}
-              onClick={() => {
-                audioEngine.unlock();
-                audioEngine.playMechanicalClick('switch');
-                triggerHaptic('tap');
-                setStagePickerOpen((v) => !v);
-              }}
-              style={{ maxWidth: '58%', overflow: 'hidden', textOverflow: 'ellipsis' }}
-            >
-              <span>
-                01 识谱 · {stage.badge} {STAGE_SHORT_TITLE[stage.id]} {stagePickerOpen ? '▴' : '▾'}
+        {/* LCD Body: Round Summary | Active Playable Drill */}
+        {isSummary ? (
+          <div
+            data-testid="sight-summary"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '7px',
+              flex: 1,
+              minHeight: 0,
+            }}
+          >
+            <div class="row-between">
+              <span class="mono" style={{ fontSize: '11.5px', fontWeight: 800 }}>
+                {session.isMistakePractice ? '错音重练完成' : 'ROUND CLEAR · 本局结算'}
               </span>
-            </button>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-              <span
-                class={`mono tnum ${session.mode === '60s-sprint' && sprintRemainingSec <= 10 ? 'lcd-inv-tag' : ''}`}
-                style={{ fontSize: '10.5px', fontWeight: 800 }}
-              >
-                {progressText}
+              <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 700 }}>
+                {practiceMode === '60s-sprint'
+                  ? `60s · 对 ${session.correctCount} 题`
+                  : `${session.totalQuestions} 题`}
               </span>
-              <button
-                type="button"
-                class="lcd-btn"
-                data-testid="toggle-display-mode"
-                aria-label="切换音名唱名显示"
-                style={{ minHeight: '22px', padding: '1px 5px', fontSize: '10px' }}
-                onClick={handleCycleDisplayMode}
-              >
-                {displayBtnLabel}
-              </button>
-              <button
-                type="button"
-                class="lcd-btn"
-                data-testid="sight-theory-link"
-                aria-label="打开乐理原理卡"
-                style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
-                onClick={() => {
-                  audioEngine.unlock();
-                  audioEngine.playMechanicalClick('switch');
-                  props.onOpenTheoryCard(session.wrongFeedback?.theoryCardId ?? stage.theoryCardId);
-                }}
-              >
-                ?
-              </button>
             </div>
-          </div>
 
-          {/* LCD Body: Stage Picker Overlay | Round Summary | Active Playable Drill */}
-          {stagePickerOpen ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
-              <div class="row-between" style={{ gap: '6px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <span class="mono" style={{ fontSize: '10px', fontWeight: 800 }}>
-                    模式
-                  </span>
-                  <button
-                    type="button"
-                    class={`lcd-btn ${mode === '10-quiz' ? 'active' : ''}`}
-                    data-testid="sight-mode-10"
-                    style={{ minHeight: '22px', padding: '1px 7px', fontSize: '10.5px' }}
-                    onClick={() => handleSelectMode('10-quiz')}
-                  >
-                    10题
-                  </button>
-                  <button
-                    type="button"
-                    class={`lcd-btn ${mode === '60s-sprint' ? 'active' : ''}`}
-                    data-testid="sight-mode-60"
-                    style={{ minHeight: '22px', padding: '1px 7px', fontSize: '10.5px' }}
-                    onClick={() => handleSelectMode('60s-sprint')}
-                  >
-                    60s
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  class="lcd-btn"
-                  style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
-                  onClick={() => setStagePickerOpen(false)}
-                >
-                  ✕ 关闭
-                </button>
-              </div>
-
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(3, 1fr)',
-                  gap: '4px',
-                }}
-              >
-                {SIGHT_STAGES.map((s) => {
-                  const isActive = s.id === activeStageId;
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      class={`lcd-btn ${isActive ? 'active' : ''}`}
-                      data-testid={`sight-stage-${s.id}`}
-                      style={{
-                        flexDirection: 'column',
-                        alignItems: 'flex-start',
-                        justifyContent: 'center',
-                        gap: '1px',
-                        padding: '4px 6px',
-                        minHeight: '38px',
-                        textAlign: 'left',
-                      }}
-                      onClick={() => handleSelectStageFromPicker(s.id)}
-                    >
-                      <span
-                        class="mono"
-                        style={{ fontSize: '9.5px', fontWeight: 800, opacity: isActive ? 0.9 : 0.72 }}
-                      >
-                        {s.badge}
-                      </span>
-                      <span style={{ fontSize: '10.5px', fontWeight: 800, lineHeight: 1.1 }}>
-                        {STAGE_SHORT_TITLE[s.id]}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : session.phase === 'round-summary' ? (
             <div
-              data-testid="sight-summary"
-              style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}
+              class="lcd-dither-box"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: '6px',
+                textAlign: 'center',
+              }}
             >
-              <div class="row-between">
-                <span class="mono" style={{ fontSize: '11px', fontWeight: 800 }}>
-                  {session.isMistakePractice ? '错音重练完成' : 'ROUND CLEAR · 本局结算'}
-                </span>
-                <span class="mono tnum" style={{ fontSize: '10px', fontWeight: 700 }}>
-                  {session.mode === '60s-sprint' ? '60s 冲刺' : `${session.totalQuestions} 题`}
-                </span>
-              </div>
-
-              <div
-                class="lcd-dither-box"
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(3, 1fr)',
-                  gap: '6px',
-                  textAlign: 'center',
-                }}
-              >
-                <div>
-                  <div class="mono tnum" style={{ fontSize: '20px', fontWeight: 900, lineHeight: 1.1 }}>
-                    {accuracy}%
-                  </div>
-                  <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
-                    正确率
-                  </div>
+              <div>
+                <div class="mono tnum" style={{ fontSize: '20px', fontWeight: 900, lineHeight: 1.1 }}>
+                  {accuracy}%
                 </div>
-                <div>
-                  <div class="mono tnum" style={{ fontSize: '20px', fontWeight: 900, lineHeight: 1.1 }}>
-                    {avgMs > 0 ? `${avgMs}ms` : '--'}
-                  </div>
-                  <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
-                    均速ms
-                  </div>
-                </div>
-                <div>
-                  <div class="mono tnum" style={{ fontSize: '20px', fontWeight: 900, lineHeight: 1.1 }}>
-                    ×{session.bestStreak}
-                  </div>
-                  <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
-                    最高连击
-                  </div>
+                <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
+                  正确率
                 </div>
               </div>
-
-              <div
-                style={{
-                  flex: 1,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '3px',
-                  maxHeight: '78px',
-                  overflowY: 'auto',
-                }}
-              >
-                {session.mistakes.length === 0 ? (
-                  <div
-                    class="mono"
-                    style={{ fontSize: '11px', fontWeight: 800, textAlign: 'center', padding: '10px 0' }}
-                  >
-                    ★ 全对通关 · 本局零错音
-                  </div>
-                ) : (
-                  session.mistakes.map((m) => (
-                    <div
-                      key={m.key}
-                      class="row-between"
-                      style={{
-                        borderBottom: '1px dashed var(--lcd-mid)',
-                        paddingBottom: '2px',
-                        fontSize: '10.5px',
-                        fontWeight: 700,
-                      }}
-                    >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {m.label}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                        <span class="mono tnum">×{m.count}</span>
-                        <button
-                          type="button"
-                          class="lcd-btn"
-                          style={{ minHeight: '19px', padding: '0 4px', fontSize: '9.5px' }}
-                          onClick={() => props.onOpenTheoryCard(m.theoryCardId ?? stage.theoryCardId)}
-                        >
-                          原理
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
+              <div>
+                <div class="mono tnum" style={{ fontSize: '20px', fontWeight: 900, lineHeight: 1.1 }}>
+                  {avgMs > 0 ? `${avgMs}ms` : '--'}
+                </div>
+                <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
+                  均速ms
+                </div>
               </div>
-
-              <div class="lcd-footer" style={{ paddingTop: '6px' }}>
-                {session.retryQueue.length > 0 && (
-                  <button
-                    type="button"
-                    class="lcd-btn active"
-                    data-testid="sight-retry-mistakes"
-                    style={{ flex: 1 }}
-                    onClick={handleStartMistakeReview}
-                  >
-                    重练错音 ({session.retryQueue.length})
-                  </button>
-                )}
-                <button
-                  type="button"
-                  class={`lcd-btn ${session.retryQueue.length > 0 ? '' : 'active'}`}
-                  style={{ flex: 1 }}
-                  onClick={() => startStage(stage.id, mode, { withShutter: true })}
-                >
-                  再来一局
-                </button>
+              <div>
+                <div class="mono tnum" style={{ fontSize: '20px', fontWeight: 900, lineHeight: 1.1 }}>
+                  ×{session.bestStreak}
+                </div>
+                <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
+                  最高连击
+                </div>
               </div>
             </div>
-          ) : (
-            <>
-              {/* Compact 1-Line LCD Micro-HUD */}
-              <div class="row-between" style={{ minHeight: '22px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
-                  {stage.supportsDualRowToggle && (
-                    <button
-                      type="button"
-                      class={`lcd-btn ${isDualRow ? 'active' : ''}`}
-                      data-testid="toggle-dual-row"
-                      aria-pressed={isDualRow}
-                      aria-label="切换单排键盘与双排键盘"
-                      style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
-                      onClick={() => {
-                        audioEngine.unlock();
-                        audioEngine.playMechanicalClick('switch');
-                        props.onUpdatePrefs({ dualRowGrandStaff: !props.prefs.dualRowGrandStaff });
-                      }}
-                    >
-                      {isDualRow ? '双排键盘' : '单排键盘'}
-                    </button>
-                  )}
 
-                  {stage.id === 'INT' && q.anchorPitch && (
-                    <>
-                      <span class="mono" style={{ fontSize: '10.5px', fontWeight: 800 }}>
-                        起始 {q.anchorPitch.label}({q.anchorPitch.solfegeLabel})
-                      </span>
-                      <button
-                        type="button"
-                        class={`lcd-btn ${showIntAnchor ? 'active' : ''}`}
-                        style={{ minHeight: '21px', padding: '0 5px', fontSize: '9.5px' }}
-                        onClick={() => setShowIntAnchor((v) => !v)}
-                      >
-                        标键
-                      </button>
-                    </>
-                  )}
-
-                  {stage.id === 'L7' && (
-                    <span class="mono" style={{ fontSize: '10.5px', fontWeight: 800 }}>
-                      {formatKeySigBadge(q.keySignature)}
-                    </span>
-                  )}
-
-                  {stage.id === 'PHR' && (
-                    <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 800 }}>
-                      连弹 {phraseCursor}/{q.pitches.length}
-                    </span>
-                  )}
-
-                  {stage.id === 'CHD' && (
-                    <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 800 }}>
-                      三和弦 {collectedMidis.length}/3
-                    </span>
-                  )}
-
-                  {STAGE_RANGE_HINT[stage.id] && (
-                    <span
-                      class="mono"
-                      style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}
-                    >
-                      {STAGE_RANGE_HINT[stage.id]}
-                    </span>
-                  )}
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                overflowY: 'auto',
+              }}
+            >
+              {session.mistakes.length === 0 ? (
+                <div
+                  class="mono"
+                  style={{
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    textAlign: 'center',
+                    padding: '14px 0',
+                  }}
+                >
+                  ★ 全对通关 · 本局零错音
                 </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                  {isLookaheadStage && (
-                    <button
-                      type="button"
-                      class={`lcd-btn ${lookaheadEnabled ? 'active' : ''}`}
-                      data-testid="toggle-lookahead"
-                      aria-pressed={lookaheadEnabled}
-                      aria-label="切换预读后续两音"
-                      style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
-                      onClick={handleToggleLookahead}
-                    >
-                      预读
-                    </button>
-                  )}
+              ) : (
+                session.mistakes.map((m) => (
                   <button
+                    key={m.key}
                     type="button"
-                    class={`lcd-btn ${props.prefs.hintLevel === 'bare' ? '' : 'active'}`}
-                    data-testid="toggle-hint-level"
-                    aria-label="切换琴键标注等级"
-                    style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
-                    onClick={handleCycleHintLevel}
-                  >
-                    {hintBtnLabel}
-                  </button>
-                </div>
-              </div>
-
-              {/* Main 1-Bit Visual Stage */}
-              <div
-                style={{
-                  flex: 1,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'center',
-                  gap: '6px',
-                }}
-              >
-                {q.staffMode === 'none' ? (
-                  <>
-                    <WarmupLcdPrompt question={q} displayMode={props.prefs.displayMode} />
-                    <BlackGroupDiagram highlightLetter={warmupRevealedLetter} />
-                  </>
-                ) : (
-                  <>
-                    <StaffView
-                      mode={q.staffMode}
-                      notes={staffNotes}
-                      keySignature={q.keySignature}
-                      width={staffWidth}
-                      maxHeight={staffMaxHeight}
-                      showAnchorGuides={
-                        props.prefs.hintLevel !== 'bare' &&
-                        (stage.id === 'L1' ||
-                          stage.id === 'L2' ||
-                          stage.id === 'L3' ||
-                          stage.id === 'L4' ||
-                          stage.id === 'L5' ||
-                          stage.id === 'L6')
-                      }
-                      arcBetween={
-                        q.kind === 'interval'
-                          ? {
-                              fromIndex: 0,
-                              toIndex: 1,
-                              label: session.phase === 'wrong-retry' ? q.interval?.nameZh : '?',
-                            }
-                          : undefined
-                      }
-                      ariaLabel={`${stage.title}五线谱`}
-                    />
-                    {showRegisterMiniMap && (
-                      <RegisterMiniMap
-                        rangeStartMidi={keyboardStartMidi}
-                        rangeEndMidi={keyboardEndMidi}
-                        activeMidis={miniMapActiveMidis}
-                        label={registerMiniMapLabel}
-                      />
-                    )}
-                  </>
-                )}
-
-                {/* Compact 1-bit interval choices inside LCD for INT */}
-                {q.kind === 'interval' && (
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(3, 1fr)',
-                      gap: '4px',
+                    class="lcd-sheet-row"
+                    style={{ minHeight: '38px', padding: '4px 8px', fontSize: '11px' }}
+                    onClick={() => {
+                      audioEngine.unlock();
+                      audioEngine.playMechanicalClick('switch');
+                      props.onOpenTheoryCard?.(m.theoryCardId ?? stage.theoryCardId);
                     }}
                   >
-                    {BEGINNER_INTERVALS.map((iv) => (
-                      <button
-                        key={iv.id}
-                        type="button"
-                        class="lcd-btn"
-                        data-testid={`sight-interval-${iv.id}`}
-                        style={{ minHeight: '24px', padding: '1px 4px', fontSize: '10.5px' }}
-                        onClick={() => handleIntervalChoice(iv.id)}
-                      >
-                        {iv.nameZh}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Concise 1-Line 1-Bit Micro-Feedback Footer */}
-              <div class="lcd-footer" data-testid="sight-feedback">
-                {session.phase === 'wrong-retry' && session.wrongFeedback ? (
-                  <>
                     <span
                       style={{
                         overflow: 'hidden',
@@ -1315,73 +1187,545 @@ export function SightReadingPage(props: SightReadingPageProps) {
                         minWidth: 0,
                       }}
                     >
-                      ✕ {formatCompactWrongHint(q, session.wrongFeedback, phraseCursor)}
+                      {m.label}
                     </span>
+                    <span
+                      class="mono tnum"
+                      style={{ flexShrink: 0, fontSize: '10.5px', fontWeight: 800 }}
+                    >
+                      错×{m.count} · 看原理 →
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            {stageTelemetry && (
+              <div
+                class="mono tnum"
+                style={{
+                  fontSize: '10.5px',
+                  fontWeight: 800,
+                  color: 'var(--lcd-mid)',
+                  lineHeight: 1.2,
+                  flexShrink: 0,
+                }}
+              >
+                {stageTelemetry}
+              </div>
+            )}
+
+            {/* Main 1-Bit Visual Stage */}
+            <div
+              class={isDualRow ? 'dual-row-compact' : undefined}
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+                gap: stage.id === 'INT' ? '4px' : '6px',
+              }}
+            >
+              {q.staffMode === 'none' ? (
+                <>
+                  <WarmupLcdPrompt question={q} displayMode={props.prefs.displayMode} />
+                  <BlackGroupDiagram highlightLetter={warmupRevealedLetter} />
+                </>
+              ) : (
+                <>
+                  <StaffView
+                    mode={q.staffMode}
+                    notes={staffNotes}
+                    keySignature={q.keySignature}
+                    width={staffWidth}
+                    height={staffHeight}
+                    maxHeight={staffMaxHeight}
+                    showAnchorGuides={
+                      props.prefs.hintLevel !== 'bare' &&
+                      (stage.id === 'L1' ||
+                        stage.id === 'L2' ||
+                        stage.id === 'L3' ||
+                        stage.id === 'L4' ||
+                        stage.id === 'L5' ||
+                        stage.id === 'L6')
+                    }
+                    arcBetween={
+                      q.kind === 'interval'
+                        ? {
+                            fromIndex: 0,
+                            toIndex: 1,
+                            label: session.phase === 'wrong-retry' ? q.interval?.nameZh : '?',
+                          }
+                        : undefined
+                    }
+                    ariaLabel={`${stage.title}五线谱`}
+                  />
+                  {showRegisterMiniMap && (
+                    <RegisterMiniMap
+                      rangeStartMidi={keyboardStartMidi}
+                      rangeEndMidi={keyboardEndMidi}
+                      activeMidis={miniMapActiveMidis}
+                      label={registerMiniMapLabel}
+                    />
+                  )}
+                </>
+              )}
+
+              {/* Ergonomic ≥44px 1-bit interval choices inside LCD for INT */}
+              {q.kind === 'interval' && (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(3, 1fr)',
+                    gap: '4px',
+                    flexShrink: 0,
+                  }}
+                >
+                  {BEGINNER_INTERVALS.map((iv) => (
                     <button
+                      key={iv.id}
                       type="button"
                       class="lcd-btn"
-                      style={{ minHeight: '20px', padding: '0 5px', fontSize: '10px', flexShrink: 0 }}
-                      onClick={() =>
-                        props.onOpenTheoryCard(session.wrongFeedback?.theoryCardId ?? stage.theoryCardId)
-                      }
-                    >
-                      ? 原理
-                    </button>
-                  </>
-                ) : flashCorrect ? (
-                  <>
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      ✓ {flashCorrect.text}
-                    </span>
-                    <span class="mono" style={{ fontSize: '10px', flexShrink: 0 }}>
-                      {labelsFaded ? '连中2次自动淡标' : `×${session.streak}`}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span
+                      data-testid={`sight-interval-${iv.id}`}
                       style={{
-                        color: 'var(--lcd-mid)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
+                        minHeight: '44px',
+                        padding: '4px 6px',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                      }}
+                      onClick={() => handleIntervalChoice(iv.id)}
+                    >
+                      {iv.nameZh}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Concise 1-Line 1-Bit Micro-Feedback Footer + 2-Miss Rescue CTA */}
+            <div class="lcd-footer" data-testid="sight-feedback">
+              {session.phase === 'wrong-retry' && session.wrongFeedback ? (
+                <>
+                  <span
+                    style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      minWidth: 0,
+                    }}
+                  >
+                    ✕ {formatCompactWrongHint(q, session.wrongFeedback, phraseCursor)}
+                  </span>
+                  {consecutiveMisses >= 2 ? (
+                    <button
+                      type="button"
+                      class="lcd-rescue-btn"
+                      data-testid="sight-rescue-guide"
+                      style={{ flexShrink: 0 }}
+                      onClick={() => {
+                        audioEngine.unlock();
+                        audioEngine.playMechanicalClick('switch');
+                        triggerHaptic('tap');
+                        props.onOpenTheoryCard?.(stage.theoryCardId);
                       }}
                     >
-                      {hintDotMidis.length > 0
-                        ? '提示音已响 · 橙点标示目标键'
-                        : isLookaheadStage && lookaheadEnabled
-                          ? '仅弹框内当前音 · 右侧 2 音为预读'
-                          : labelsFaded
-                            ? `连中${session.streak}次 · 键标自动淡出`
-                            : getIdlePromptLine(q)}
+                      看原理 →
+                    </button>
+                  ) : (
+                    <span class="mono" style={{ fontSize: '10px', flexShrink: 0 }}>
+                      再试一次
                     </span>
+                  )}
+                </>
+              ) : flashCorrect ? (
+                <>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    ✓ {flashCorrect.text}
+                  </span>
+                  <span class="mono tnum" style={{ fontSize: '10px', flexShrink: 0 }}>
+                    {labelsFaded ? '连中2次淡标' : `连×${session.streak}`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span
+                    style={{
+                      color: 'var(--lcd-mid)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      minWidth: 0,
+                    }}
+                  >
+                    {hintDotMidis.length > 0
+                      ? '提示音已响 · 橙点标示目标键'
+                      : isLookaheadStage && lookaheadEnabled
+                        ? '仅弹框内当前音 · 右侧 2 音预读'
+                        : labelsFaded
+                          ? `连中${session.streak}次 · 键标已淡出`
+                          : getIdlePromptLine(q)}
+                  </span>
+                  {consecutiveMisses >= 2 ? (
+                    <button
+                      type="button"
+                      class="lcd-rescue-btn"
+                      data-testid="sight-rescue-guide"
+                      style={{ flexShrink: 0 }}
+                      onClick={() => {
+                        audioEngine.unlock();
+                        audioEngine.playMechanicalClick('switch');
+                        triggerHaptic('tap');
+                        props.onOpenTheoryCard?.(stage.theoryCardId);
+                      }}
+                    >
+                      看原理 →
+                    </button>
+                  ) : (
                     <span class="mono tnum" style={{ fontSize: '10px', flexShrink: 0 }}>
-                      {session.mode === '60s-sprint' ? `对${session.correctCount}` : `连×${session.streak}`}
+                      {practiceMode === '60s-sprint'
+                        ? `对${session.correctCount}`
+                        : `连×${session.streak}`}
                     </span>
-                  </>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </section>
+                  )}
+                </>
+              )}
+            </div>
+          </>
+        )}
 
-      {/* Zone 3: Braun ET66 Tactile Function Strip */}
-      <BraunControlStrip
-        combo={session.streak}
-        comboSweep={comboSweep}
-        rockerLabel="关卡 − / +"
-        onRockerMinus={() => handleStepStage(-1)}
-        onRockerPlus={() => handleStepStage(1)}
-        actionLabel={session.phase === 'round-summary' ? '再来一局' : '提示音'}
-        actionTestId="sight-hint-action"
-        onAction={handleBraunAction}
-        muted={props.prefs.muted}
-        onToggleMute={() => props.onUpdatePrefs({ muted: !props.prefs.muted })}
-      />
+        {/* Grouped Stage Picker Overlay (.lcd-sheet) */}
+        {stagePickerOpen && (
+          <div class="lcd-sheet" data-testid="sight-stage-sheet" role="dialog" aria-label="选择识谱关卡">
+            <div class="lcd-sheet-head">
+              <span class="mono" style={{ fontSize: '12px', fontWeight: 800 }}>
+                识谱关卡
+              </span>
+              <button
+                type="button"
+                class="lcd-btn active"
+                data-testid="sight-stage-close"
+                style={{ minHeight: '36px', padding: '4px 12px' }}
+                onClick={() => {
+                  audioEngine.unlock();
+                  audioEngine.playMechanicalClick('switch');
+                  setStagePickerOpen(false);
+                }}
+              >
+                完成
+              </button>
+            </div>
+
+            <div class="lcd-payoff" style={{ flexShrink: 0 }}>
+              看谱秒找琴键，不再逐个数线
+            </div>
+
+            <div
+              style={{
+                minHeight: 0,
+                flex: 1,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                paddingBottom: '2px',
+              }}
+            >
+              <div
+                class="mono"
+                style={{ fontSize: '10px', fontWeight: 800, color: 'var(--lcd-mid)', flexShrink: 0 }}
+              >
+                起步推荐（L0–L4）
+              </div>
+
+              {STARTER_STAGES.map((s) => {
+                const isActive = s.id === activeStageId;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    class={`lcd-sheet-row ${isActive ? 'active' : ''}`}
+                    data-testid={`sight-stage-${s.id}`}
+                    onClick={() => handleSelectStageFromPicker(s.id)}
+                  >
+                    <span
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '1px',
+                        minWidth: 0,
+                        flex: 1,
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <span class="mono" style={{ fontSize: '11px', fontWeight: 900 }}>
+                          {s.badge}
+                        </span>
+                        <span style={{ fontSize: '12px', fontWeight: 800 }}>{s.title}</span>
+                      </span>
+                      <span
+                        style={{
+                          fontSize: '10.5px',
+                          fontWeight: 600,
+                          opacity: isActive ? 0.88 : 0.72,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {s.payoff}
+                      </span>
+                    </span>
+                    {isActive && (
+                      <span class="mono" style={{ fontSize: '10px', fontWeight: 800, flexShrink: 0 }}>
+                        当前
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                class="lcd-fold-bar"
+                data-testid="sight-advanced-fold"
+                aria-expanded={advancedStagesOpen}
+                style={{ minHeight: '40px', flexShrink: 0 }}
+                onClick={() => {
+                  audioEngine.unlock();
+                  audioEngine.playMechanicalClick('switch');
+                  triggerHaptic('tap');
+                  setAdvancedStagesOpen((v) => !v);
+                }}
+              >
+                <span>进阶拓展 · 熟键后挑战 ({ADVANCED_STAGES.length})</span>
+                <span aria-hidden="true">{advancedStagesOpen ? '▴' : '▾'}</span>
+              </button>
+
+              {advancedStagesOpen &&
+                ADVANCED_STAGES.map((s) => {
+                  const isActive = s.id === activeStageId;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      class={`lcd-sheet-row ${isActive ? 'active' : ''}`}
+                      data-testid={`sight-stage-${s.id}`}
+                      onClick={() => handleSelectStageFromPicker(s.id)}
+                    >
+                      <span
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '1px',
+                          minWidth: 0,
+                          flex: 1,
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <span class="mono" style={{ fontSize: '11px', fontWeight: 900 }}>
+                            {s.badge}
+                          </span>
+                          <span style={{ fontSize: '12px', fontWeight: 800 }}>{s.title}</span>
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 600,
+                            opacity: isActive ? 0.88 : 0.72,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {s.payoff}
+                        </span>
+                      </span>
+                      {isActive && (
+                        <span class="mono" style={{ fontSize: '10px', fontWeight: 800, flexShrink: 0 }}>
+                          当前
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        )}
+
+        {/* Consolidated ⚙ 偏好 Overlay (.lcd-sheet) — all 44px rows */}
+        {prefsOpen && (
+          <div class="lcd-sheet" data-testid="sight-prefs-sheet" role="dialog" aria-label="识谱偏好设置">
+            <div class="lcd-sheet-head">
+              <span
+                class="mono"
+                style={{
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                }}
+              >
+                <IconGear size={13} />
+                <span>偏好设置</span>
+              </span>
+              <button
+                type="button"
+                class="lcd-btn active"
+                data-testid="sight-prefs-done"
+                style={{ minHeight: '36px', padding: '4px 12px' }}
+                onClick={handleTogglePrefs}
+              >
+                完成
+              </button>
+            </div>
+
+            <div
+              style={{
+                minHeight: 0,
+                flex: 1,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+                paddingBottom: '2px',
+              }}
+            >
+              <button
+                type="button"
+                class="lcd-sheet-row"
+                data-testid="sight-pref-mode"
+                onClick={handleCyclePracticeMode}
+              >
+                <span>练习模式</span>
+                <span class="lcd-inv-tag">{practiceModeLabel} ↻</span>
+              </button>
+
+              <button
+                type="button"
+                class="lcd-sheet-row"
+                data-testid="toggle-display-mode"
+                onClick={handleCycleDisplayMode}
+              >
+                <span>音名显示</span>
+                <span class="lcd-inv-tag">{displayModeLabel} ↻</span>
+              </button>
+
+              <button
+                type="button"
+                class="lcd-sheet-row"
+                data-testid="toggle-hint-level"
+                onClick={handleCycleHintLevel}
+              >
+                <span>琴键提示</span>
+                <span class="lcd-inv-tag">{hintLevelLabel} ↻</span>
+              </button>
+
+              {isLookaheadStage && (
+                <button
+                  type="button"
+                  class="lcd-sheet-row"
+                  data-testid="toggle-lookahead"
+                  aria-pressed={lookaheadEnabled}
+                  onClick={handleToggleLookahead}
+                >
+                  <span>3 音预读带（提前看后 2 音）</span>
+                  <span class={lookaheadEnabled ? 'lcd-inv-tag' : 'mono'} style={{ fontSize: '11px' }}>
+                    {lookaheadEnabled ? '开启' : '关闭'}
+                  </span>
+                </button>
+              )}
+
+              {stage.supportsDualRowToggle && (
+                <button
+                  type="button"
+                  class="lcd-sheet-row"
+                  data-testid="toggle-dual-row"
+                  aria-pressed={isDualRow}
+                  onClick={handleToggleDualRow}
+                >
+                  <span>大谱键盘排布</span>
+                  <span class={isDualRow ? 'lcd-inv-tag' : 'mono'} style={{ fontSize: '11px' }}>
+                    {isDualRow ? '双排' : '单排'}
+                  </span>
+                </button>
+              )}
+
+              {stage.id === 'INT' && (
+                <button
+                  type="button"
+                  class="lcd-sheet-row"
+                  data-testid="toggle-int-anchor"
+                  aria-pressed={showIntAnchor}
+                  onClick={() => {
+                    audioEngine.unlock();
+                    audioEngine.playMechanicalClick('switch');
+                    triggerHaptic('tap');
+                    setShowIntAnchor((v) => !v);
+                  }}
+                >
+                  <span>起始音标键</span>
+                  <span class={showIntAnchor ? 'lcd-inv-tag' : 'mono'} style={{ fontSize: '11px' }}>
+                    {showIntAnchor ? '开启' : '关闭'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </ScreenWell>
+
+      {/* Zone 3: Ergonomic Braun ActionBar — explicit Chinese verbs, zero -/+ rocker */}
+      <ActionBar>
+        {isSummary ? (
+          <>
+            <ActionButton
+              variant="secondary"
+              icon="↻"
+              label="再来一局"
+              testId="sight-restart-btn"
+              onClick={() => startStage(stage.id, practiceMode, { withShutter: true })}
+            />
+            {session.mistakes.length > 0 && session.retryQueue.length > 0 ? (
+              <ActionButton
+                variant="primary"
+                label={`错音重练 (${session.mistakes.length})`}
+                testId="sight-retry-mistakes"
+                onClick={handleStartMistakeReview}
+              />
+            ) : (
+              <ActionButton
+                variant="primary"
+                label="下一关 →"
+                testId="sight-next-stage-btn"
+                onClick={() => handleStepStage(1)}
+              />
+            )}
+          </>
+        ) : (
+          <>
+            <ActionButton
+              variant="secondary"
+              label={stagePickerOpen ? '切换关卡 ▴' : '切换关卡 ▾'}
+              testId="sight-stage-trigger"
+              onClick={handleToggleStagePicker}
+            />
+            <ActionButton
+              variant="primary"
+              icon={<IconVolumeOn />}
+              label="听提示音"
+              testId="sight-hint-action"
+              onClick={handlePlayHint}
+            />
+          </>
+        )}
+      </ActionBar>
 
       {/* Zone 4: Recessed Mechanical Keybed */}
-      <LowerHardwareDeck leftLabel="MOD-A · MECHANICAL KEYBED" rightLabel={deckRightLabel}>
+      <LowerHardwareDeck leftLabel={deckLeftLabel} rightLabel={deckRightLabel}>
         <PianoKeyboard
           mode={isDualRow ? 'dual-row' : 'single-octave'}
           startMidi={keyboardStartMidi}
@@ -1464,7 +1808,9 @@ function getIdlePromptLine(q: SightQuestion): string {
     case 'keyboard-warmup':
       return '借黑键分组定位下方白键';
     case 'interval':
-      return '按目标琴键或点选音程名';
+      return q.anchorPitch
+        ? `起始 ${q.anchorPitch.label}(${q.anchorPitch.solfegeLabel}) · 按目标键或选音程`
+        : '按目标琴键或点选音程名';
     case 'phrase':
       return '跟随方框光标逐音连弹';
     case 'chord':

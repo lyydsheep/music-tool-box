@@ -2,13 +2,15 @@ import { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ClickAccent, audioEngine } from '../../adapters/audio';
 import { triggerHaptic } from '../../adapters/haptics';
+import { TheoryCardId } from '../../core/catalog/theoryCards';
 import { UserPreferences } from '../../adapters/preferences';
 import { NoteHighlight, StaffNoteInput, layoutStaff } from '../../core/engraving/staffLayout';
 import {
   ACCEPT_WINDOW_MS,
   CURATED_RHYTHM_PATTERNS,
+  MAX_BPM,
   METERS,
-  METER_IDS,
+  MIN_BPM,
   MeterId,
   RhythmPattern,
   RhythmRoundSummary,
@@ -26,7 +28,14 @@ import {
   generateRhythmPattern,
   summarizeRhythmRound,
 } from '../../core/music/rhythm';
-import { BraunControlStrip, LowerHardwareDeck } from '../components/HandheldShell';
+import {
+  ActionBar,
+  ActionButton,
+  BpmStepper,
+  LowerHardwareDeck,
+  ScreenWell,
+} from '../components/HandheldShell';
+import { IconGear, IconPlay, IconStop } from '../components/Icons';
 import { RollingHitRail } from '../components/LcdWidgets';
 import { StaffView } from '../components/StaffView';
 
@@ -36,6 +45,12 @@ type SessionPhase = 'idle' | 'countin' | 'demo' | 'playing' | 'summary';
 export interface RhythmPageProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
+  onOpenTheoryCard?: (cardId: string) => void;
+  onNavigate?: (target: { tab: 'sight' | 'rhythm' | 'ear' | 'theory'; targetId?: string }) => void;
+  onActiveGuideChange?: (cardId: TheoryCardId) => void;
+  initialStageId?: string;
+  initialSubTab?: string;
+  navNonce?: number;
   shutterTick?: number;
 }
 
@@ -81,8 +96,29 @@ const RHYTHM_TABS: ReadonlyArray<{ id: RhythmSubTab; label: string; testId: stri
   { id: 'twohand', label: '双手', testId: 'rhythm-sub-twohand' },
 ];
 
-const S_LCD_COL = { display: 'flex', flexDirection: 'column', gap: '7px', flex: 1 } as const;
-const S_BTN_SM = { minHeight: '22px', padding: '0 6px', fontSize: '10.5px' } as const;
+const SHEET_METER_ORDER: readonly MeterId[] = ['4/4', '3/4', '2/4', '6/8'];
+
+const BPM_PRESETS: ReadonlyArray<{ bpm: number; label: string }> = [
+  { bpm: 60, label: '60 慢速' },
+  { bpm: 80, label: '80 适中' },
+  { bpm: 100, label: '100 轻快' },
+];
+
+const PAYOFF_BY_SUBTAB: Record<RhythmSubTab, string> = {
+  metronome: '稳住手脚拍子，弹歌不抢拍',
+  sight: '看节奏谱稳打，不再靠蒙',
+  echo: '听一段立刻模仿，练出内在律动',
+  twohand: '进阶 · 练左右手分拍协调',
+};
+
+function parseRhythmSubTab(raw?: string): RhythmSubTab | null {
+  if (raw === 'metronome' || raw === 'sight' || raw === 'echo' || raw === 'twohand') {
+    return raw;
+  }
+  return null;
+}
+
+const S_LCD_COL = { display: 'flex', flexDirection: 'column', gap: '5px', flex: 1, minHeight: 0 } as const;
 const S_ELLIPSIS = {
   fontSize: '12px',
   fontWeight: 800,
@@ -720,7 +756,7 @@ function PendulumSvg({
       viewBox="0 0 124 126"
       role="img"
       aria-label={`节拍器摆锤 ${bpm} BPM`}
-      style={{ display: 'block', flexShrink: 0 }}
+      style={{ display: 'block', flexShrink: 0, width: 'auto', height: 'clamp(96px, 16dvh, 122px)' }}
     >
       {/* Classic 1-bit trapezoid metronome housing + feet */}
       <polygon
@@ -862,65 +898,22 @@ function DrumPad({
   );
 }
 
-function PatternSwitchHeader({
-  title,
-  bpm,
-  nextLabel,
-  onRandom,
-  onNext,
-}: {
-  title: string;
-  bpm: number;
-  nextLabel: string;
-  onRandom: () => void;
-  onNext: () => void;
-}) {
-  return (
-    <div class="row-between">
-      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0 }}>
-        <span style={S_ELLIPSIS}>{title}</span>
-        <span class="lcd-inv-tag mono tnum">{bpm} BPM</span>
-      </div>
-      <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
-        <button type="button" class="lcd-btn" style={S_BTN_SM} onClick={onRandom}>随机</button>
-        <button type="button" class="lcd-btn" style={S_BTN_SM} onClick={onNext}>{nextLabel}</button>
-      </div>
-    </div>
-  );
-}
-
-function SummaryActionPair({
-  retryLabel,
-  nextLabel,
-  onRetry,
-  onNext,
-}: {
-  retryLabel: string;
-  nextLabel: string;
-  onRetry: () => void;
-  onNext: () => void;
-}) {
-  return (
-    <div style={{ display: 'flex', gap: '4px' }}>
-      <button type="button" class="lcd-btn" style={S_BTN_SM} onClick={onRetry}>{retryLabel}</button>
-      <button type="button" class="lcd-btn active" style={S_BTN_SM} onClick={onNext}>{nextLabel}</button>
-    </div>
-  );
-}
-
 /* ============================================================================
  * Main Export: RhythmPage (Cartridge 02 · PK-1 POCKET)
  * ========================================================================== */
 
 export function RhythmPage(props: RhythmPageProps) {
-  const { prefs, onUpdatePrefs, shutterTick } = props;
+  const { prefs, onUpdatePrefs, onOpenTheoryCard, shutterTick } = props;
 
-  const [subTab, setSubTab] = useState<RhythmSubTab>('metronome');
-  const [calOpen, setCalOpen] = useState(false);
+  const [subTab, setSubTab] = useState<RhythmSubTab>(
+    () => parseRhythmSubTab(props.initialSubTab) ?? 'metronome',
+  );
+  const [prefsSheetOpen, setPrefsSheetOpen] = useState(false);
 
-  // Combo LEDs & round-clear sweep
+  // Combo LEDs, win flash & round-clear sweep
   const [combo, setCombo] = useState(0);
   const [comboSweep, setComboSweep] = useState(false);
+  const [winFlashTick, setWinFlashTick] = useState(0);
   const comboSweepTimerRef = useRef<number | null>(null);
 
   // Metronome state
@@ -928,7 +921,7 @@ export function RhythmPage(props: RhythmPageProps) {
   const [metroMeter, setMetroMeter] = useState<MeterId>('4/4');
   const [metroRunning, setMetroRunning] = useState(false);
   const [metroBeatSeq, setMetroBeatSeq] = useState(-1);
-  const [tapHint, setTapHint] = useState('连续轻点测速');
+  const [tapHint, setTapHint] = useState('连续轻点左侧鼓垫测速');
   const [manualFlash, setManualFlash] = useState(false);
   const [metroTapPressed, setMetroTapPressed] = useState(false);
   const [metroHitPressed, setMetroHitPressed] = useState(false);
@@ -937,6 +930,8 @@ export function RhythmPage(props: RhythmPageProps) {
   const tapTimesRef = useRef<number[]>([]);
   const tapResetTimerRef = useRef<number | null>(null);
   const manualFlashTimerRef = useRef<number | null>(null);
+  const prefsSheetOpenRef = useRef(prefsSheetOpen);
+  prefsSheetOpenRef.current = prefsSheetOpen;
 
   // Sight state
   const [sightIdx, setSightIdx] = useState(0);
@@ -994,6 +989,7 @@ export function RhythmPage(props: RhythmPageProps) {
         if (avgAcc >= 80) {
           audioEngine.playClearChime();
           triggerComboSweep();
+          setWinFlashTick((n) => n + 1);
         }
       }
     },
@@ -1003,6 +999,33 @@ export function RhythmPage(props: RhythmPageProps) {
     stopMetronomeRef.current?.();
     stopMetronomeRef.current = null;
   }, []);
+
+  // Notify header 📖 原理 button whenever active subTab changes
+  const onActiveGuideChangeRef = useRef(props.onActiveGuideChange);
+  onActiveGuideChangeRef.current = props.onActiveGuideChange;
+  useEffect(() => {
+    onActiveGuideChangeRef.current?.(subTab === 'metronome' ? 'time-dynamics' : 'rhythm-values');
+  }, [subTab]);
+
+  // Honor cross-cartridge navigation via initialSubTab + navNonce
+  const lastNavNonceRef = useRef<number | undefined>(props.navNonce);
+  useEffect(() => {
+    if (props.navNonce === undefined || props.navNonce === lastNavNonceRef.current) return;
+    lastNavNonceRef.current = props.navNonce;
+    const target = parseRhythmSubTab(props.initialSubTab);
+    if (!target) return;
+    stopMetronome();
+    setMetroRunning(false);
+    session.stop(true);
+    setRecentDeltas([]);
+    setSinglePressed(false);
+    setLeftPressed(false);
+    setRightPressed(false);
+    setMetroTapPressed(false);
+    setMetroHitPressed(false);
+    setPrefsSheetOpen(false);
+    setSubTab(target);
+  }, [props.initialSubTab, props.navNonce, stopMetronome, session.stop]);
 
   // Metronome lifecycle: only active while subTab === 'metronome' && metroRunning
   useEffect(() => {
@@ -1047,11 +1070,19 @@ export function RhythmPage(props: RhythmPageProps) {
     setRightPressed(false);
     setMetroTapPressed(false);
     setMetroHitPressed(false);
-    if (next === 'metronome') setCalOpen(false);
+    setPrefsSheetOpen(false);
     setSubTab(next);
   };
 
   /* ---------- Metronome Actions ---------- */
+  const changeBpm = useCallback((nextBpm: number) => {
+    setMetroBpm(clampBpm(nextBpm));
+  }, []);
+
+  const toggleMetronome = useCallback(() => {
+    setMetroRunning((r) => !r);
+  }, []);
+
   const handleTapTempo = useCallback(() => {
     audioEngine.unlock();
     audioEngine.playMechanicalClick('key');
@@ -1063,12 +1094,12 @@ export function RhythmPage(props: RhythmPageProps) {
     const detected = computeTapTempoBpm(nextList);
     if (detected !== null) {
       setMetroBpm(detected);
-      setTapHint(`${detected} BPM`);
+      setTapHint(`测得 ${detected} BPM`);
     } else {
-      setTapHint('继续轻点测速');
+      setTapHint('继续轻点测速...');
     }
     if (tapResetTimerRef.current !== null) window.clearTimeout(tapResetTimerRef.current);
-    tapResetTimerRef.current = window.setTimeout(() => setTapHint('连续轻点测速'), 2400);
+    tapResetTimerRef.current = window.setTimeout(() => setTapHint('连续轻点左侧鼓垫测速'), 2400);
   }, []);
 
   const handleManualWoodblock = useCallback(() => {
@@ -1093,7 +1124,6 @@ export function RhythmPage(props: RhythmPageProps) {
   }, [sightBpm, sightPattern, session.start]);
 
   const switchSightPattern = (nextCustom: RhythmPattern | null, advance: boolean) => {
-    audioEngine.playMechanicalClick('switch');
     session.stop(true);
     setRecentDeltas([]);
     setSightCustom(nextCustom);
@@ -1112,7 +1142,6 @@ export function RhythmPage(props: RhythmPageProps) {
   }, [echoBpm, echoPattern, session.start]);
 
   const switchEchoPattern = (nextCustom: RhythmPattern | null, advance: boolean) => {
-    audioEngine.playMechanicalClick('switch');
     session.stop(true);
     setRecentDeltas([]);
     setEchoCustom(nextCustom);
@@ -1133,12 +1162,130 @@ export function RhythmPage(props: RhythmPageProps) {
   }, [twoHandBpm, drill, session.start]);
 
   const selectDrill = (idx: number) => {
-    audioEngine.playMechanicalClick('switch');
     session.stop(true);
     setRecentDeltas([]);
     const next = TWO_HAND_DRILLS[idx]!;
     setDrillIdx(idx);
     setTwoHandBpm(next.defaultBpm);
+  };
+
+  /* ---------- ActionBar Handlers ---------- */
+  const handleNextPattern = () => {
+    setPrefsSheetOpen(false);
+    if (subTab === 'sight') {
+      const currMeter = `${sightPattern.meter[0]}/${sightPattern.meter[1]}` as MeterId;
+      if (sightCustom !== null && currMeter === '6/8') {
+        switchSightPattern(generateRhythmPattern('6/8'), false);
+      } else {
+        switchSightPattern(null, true);
+      }
+      return;
+    }
+    if (subTab === 'echo') {
+      const currMeter = `${echoPattern.meter[0]}/${echoPattern.meter[1]}` as MeterId;
+      if (echoCustom !== null && currMeter === '6/8') {
+        switchEchoPattern(generateRhythmPattern('6/8'), false);
+      } else {
+        switchEchoPattern(null, true);
+      }
+      return;
+    }
+    if (subTab === 'twohand') {
+      selectDrill((drillIdx + 1) % TWO_HAND_DRILLS.length);
+    }
+  };
+
+  const handleToggleSession = () => {
+    setPrefsSheetOpen(false);
+    if (session.isRunning) {
+      session.stop();
+      return;
+    }
+    if (subTab === 'sight') startSight();
+    else if (subTab === 'echo') startEcho();
+    else if (subTab === 'twohand') startTwoHand();
+  };
+
+  /* ---------- ⚙ Settings Sheet Handlers ---------- */
+  const activeBpm =
+    subTab === 'metronome'
+      ? metroBpm
+      : subTab === 'sight'
+        ? sightBpm
+        : subTab === 'echo'
+          ? echoBpm
+          : twoHandBpm;
+
+  const activeMeterId: MeterId =
+    subTab === 'metronome'
+      ? metroMeter
+      : subTab === 'sight'
+        ? (`${sightPattern.meter[0]}/${sightPattern.meter[1]}` as MeterId)
+        : subTab === 'echo'
+          ? (`${echoPattern.meter[0]}/${echoPattern.meter[1]}` as MeterId)
+          : (`${drill.meter[0]}/${drill.meter[1]}` as MeterId);
+
+  const handleSelectMeter = (m: MeterId) => {
+    if (subTab === 'twohand' && (m === '2/4' || m === '6/8')) return;
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    setMetroMeter(m);
+
+    if (subTab === 'sight') {
+      const matchIdx = CURATED_RHYTHM_PATTERNS.findIndex(
+        (p) => `${p.meter[0]}/${p.meter[1]}` === m,
+      );
+      if (matchIdx >= 0) {
+        session.stop(true);
+        setRecentDeltas([]);
+        setSightCustom(null);
+        setSightIdx(matchIdx);
+      } else {
+        switchSightPattern(generateRhythmPattern(m), false);
+      }
+    } else if (subTab === 'echo') {
+      const matchIdx = CURATED_RHYTHM_PATTERNS.findIndex(
+        (p) => `${p.meter[0]}/${p.meter[1]}` === m,
+      );
+      if (matchIdx >= 0) {
+        session.stop(true);
+        setRecentDeltas([]);
+        setEchoCustom(null);
+        setEchoIdx(matchIdx);
+      } else {
+        switchEchoPattern(generateRhythmPattern(m), false);
+      }
+    } else if (subTab === 'twohand') {
+      const matchIdx = TWO_HAND_DRILLS.findIndex((d) => `${d.meter[0]}/${d.meter[1]}` === m);
+      if (matchIdx >= 0) selectDrill(matchIdx);
+    }
+  };
+
+  const handleSelectBpmPreset = (bpm: number) => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    const clamped = clampBpm(bpm);
+    if (subTab === 'metronome') setMetroBpm(clamped);
+    else if (subTab === 'sight') setSightBpm(clamped);
+    else if (subTab === 'echo') setEchoBpm(clamped);
+    else setTwoHandBpm(clamped);
+  };
+
+  const adjustOffset = (delta: number) => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    const next = Math.max(MIN_OFFSET_MS, Math.min(MAX_OFFSET_MS, prefs.audioOffsetMs + delta));
+    onUpdatePrefs({ audioOffsetMs: next });
+  };
+
+  const handleOpenRescueGuide = () => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    onOpenTheoryCard?.('rhythm-values');
   };
 
   /* ---------- Tap Handlers & Keyboard Bindings ---------- */
@@ -1150,8 +1297,9 @@ export function RhythmPage(props: RhythmPageProps) {
     {
       code: 'Space',
       canTrigger: () =>
-        subTab === 'metronome' ||
-        ((subTab === 'sight' || subTab === 'echo') && (session.canScore(0) || session.isRunning)),
+        !prefsSheetOpenRef.current &&
+        (subTab === 'metronome' ||
+          ((subTab === 'sight' || subTab === 'echo') && (session.canScore(0) || session.isRunning))),
       onDown: () => {
         if (subTab === 'metronome') {
           setMetroHitPressed(true);
@@ -1168,7 +1316,7 @@ export function RhythmPage(props: RhythmPageProps) {
     },
     {
       code: 'KeyF',
-      canTrigger: () => subTab === 'twohand',
+      canTrigger: () => !prefsSheetOpenRef.current && subTab === 'twohand',
       onDown: () => {
         setLeftPressed(true);
         tapLeft();
@@ -1177,7 +1325,7 @@ export function RhythmPage(props: RhythmPageProps) {
     },
     {
       code: 'KeyJ',
-      canTrigger: () => subTab === 'twohand',
+      canTrigger: () => !prefsSheetOpenRef.current && subTab === 'twohand',
       onDown: () => {
         setRightPressed(true);
         tapRight();
@@ -1185,43 +1333,6 @@ export function RhythmPage(props: RhythmPageProps) {
       onUp: () => setRightPressed(false),
     },
   ]);
-
-  /* ---------- Braun Control Strip Mapping ---------- */
-  const adjustActiveBpm = (delta: number) => {
-    if (subTab === 'metronome') setMetroBpm((b) => clampBpm(b + delta));
-    else if (subTab === 'sight') setSightBpm((b) => clampBpm(b + delta));
-    else if (subTab === 'echo') setEchoBpm((b) => clampBpm(b + delta));
-    else setTwoHandBpm((b) => clampBpm(b + delta));
-  };
-
-  const handlePrimaryAction = () => {
-    if (subTab === 'metronome') {
-      setMetroRunning((r) => !r);
-      return;
-    }
-    if (session.isRunning) {
-      session.stop();
-      return;
-    }
-    if (subTab === 'sight') startSight();
-    else if (subTab === 'echo') startEcho();
-    else startTwoHand();
-  };
-
-  const actionLabel =
-    subTab === 'metronome'
-      ? metroRunning
-        ? '停止'
-        : '开始打拍'
-      : session.isRunning
-        ? '停止'
-        : '开始';
-
-  const adjustOffset = (delta: number) => {
-    audioEngine.playMechanicalClick('switch');
-    const next = Math.max(MIN_OFFSET_MS, Math.min(MAX_OFFSET_MS, prefs.audioOffsetMs + delta));
-    onUpdatePrefs({ audioOffsetMs: next });
-  };
 
   /* ---------- Memoized Staff Note Layouts ---------- */
   const grades0 = session.grades[0]!;
@@ -1263,18 +1374,26 @@ export function RhythmPage(props: RhythmPageProps) {
   );
 
   const activeMetroBeat = metroRunning && metroBeatSeq >= 0 ? metroBeatSeq % metroCfg.beatsPerBar : -1;
-  const offsetBadgeText =
-    prefs.audioOffsetMs === 0
-      ? '延迟±0ms'
-      : `延迟${prefs.audioOffsetMs > 0 ? '+' : ''}${prefs.audioOffsetMs}ms`;
 
-  const sightMeterId = `${sightPattern.meter[0]}/${sightPattern.meter[1]}` as MeterId;
+  const showSingleRescue =
+    session.phase === 'summary' &&
+    summary0 !== null &&
+    (summary0.accuracyPercent < 70 || summary0.missCount > 0);
+
+  const showTwoHandRescue =
+    session.phase === 'summary' &&
+    summary0 !== null &&
+    summary1 !== null &&
+    ((summary0.accuracyPercent + summary1.accuracyPercent) / 2 < 70 ||
+      summary0.missCount + summary1.missCount > 0);
+
+  const deckLeftLabel =
+    subTab === 'twohand' ? 'MOD-B · TWO-HAND PADS' : 'MOD-B · RHYTHM PAD';
+
   const deckRightLabel =
     subTab === 'metronome'
-      ? 'TAP TEMPO · WOODBLOCK'
-      : subTab === 'twohand'
-        ? 'MULTI-TOUCH · L / R'
-        : 'ARCADE TAP PAD';
+      ? `${activeMeterId} · TAP TEMPO`
+      : `${activeMeterId} · ${activeBpm} BPM`;
 
   const liveLhAcc =
     summary0?.accuracyPercent ??
@@ -1285,461 +1404,540 @@ export function RhythmPage(props: RhythmPageProps) {
 
   return (
     <>
-      {/* ZONE 2: Stepped Bezel Well + 1-Bit Sharp Memory LCD */}
-      <section class="pk-screen-well">
-        <div class="pk-bezel-bar">
-          <span>SHARP MEMORY LCD · 1-BIT</span>
-          <span>RHYTHM ENGINE</span>
-        </div>
-
-        <div class="pk-lcd">
-          {shutterTick ? <div key={shutterTick} class="pk-lcd-shutter" /> : null}
-
-          {/* LCD Top Status Bar: 4 Sub-Mode Buttons + Compact Latency Calibration Badge */}
-          <div class="lcd-statusbar">
-            <div class="lcd-subtabs" role="tablist" aria-label="节奏子模式">
-              {RHYTHM_TABS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={subTab === t.id}
-                  data-testid={t.testId}
-                  class={`lcd-btn ${subTab === t.id ? 'active' : ''}`}
-                  style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
-                  onClick={() => handleSwitchSubTab(t.id)}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            {subTab !== 'metronome' && (
+      {/* ZONE 2: Ergonomics-First ScreenWell + 1-Bit Sharp Memory LCD */}
+      <ScreenWell
+        shutterTick={shutterTick}
+        flashKey={winFlashTick}
+        combo={combo}
+        comboSweep={comboSweep}
+        hideLed={subTab === 'metronome'}
+      >
+        {/* Top of LCD: 4 Sub-Tab Buttons (≥36px) + Compact ⚙ Settings Trigger (≥36px) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '4px',
+            paddingBottom: '5px',
+            borderBottom: '1.5px solid var(--lcd-ink)',
+            flexShrink: 0,
+          }}
+        >
+          <div
+            role="tablist"
+            aria-label="节奏子模式"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, 1fr)',
+              gap: '4px',
+              flex: 1,
+              minWidth: 0,
+            }}
+          >
+            {RHYTHM_TABS.map((t) => (
               <button
+                key={t.id}
                 type="button"
-                class={`lcd-btn mono tnum ${calOpen || prefs.audioOffsetMs !== 0 ? 'active' : ''}`}
-                aria-expanded={calOpen}
-                style={{ minHeight: '22px', padding: '1px 5px', fontSize: '10px', flexShrink: 0 }}
-                onClick={() => {
-                  audioEngine.playMechanicalClick('switch');
-                  setCalOpen((v) => !v);
-                }}
+                role="tab"
+                aria-selected={subTab === t.id}
+                data-testid={t.testId}
+                class={`lcd-btn ${subTab === t.id ? 'active' : ''}`}
+                style={{ minHeight: '36px', padding: '0 4px', fontSize: '11.5px' }}
+                onClick={() => handleSwitchSubTab(t.id)}
               >
-                {offsetBadgeText}
+                {t.label}
               </button>
-            )}
+            ))}
           </div>
 
-          {/* Inline 1-Bit Latency Calibration Strip */}
-          {subTab !== 'metronome' && calOpen && (
-            <div class="lcd-dither-box row-between" style={{ padding: '4px 7px' }}>
-              <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 800 }}>
-                蓝牙补偿 {prefs.audioOffsetMs > 0 ? '+' : ''}
-                {prefs.audioOffsetMs}ms
+          <button
+            type="button"
+            class={`lcd-btn ${prefsSheetOpen ? 'active' : ''}`}
+            data-testid="rhythm-prefs-btn"
+            aria-label="节奏设置"
+            aria-expanded={prefsSheetOpen}
+            style={{ minHeight: '36px', minWidth: '36px', padding: '0', flexShrink: 0 }}
+            onClick={() => {
+              audioEngine.unlock();
+              audioEngine.playMechanicalClick('switch');
+              triggerHaptic('tap');
+              setPrefsSheetOpen((v) => !v);
+            }}
+          >
+            <IconGear size={14} />
+          </button>
+        </div>
+
+        {/* In-LCD Settings Sheet Overlay (.lcd-sheet + ≥44px .lcd-sheet-row) */}
+        {prefsSheetOpen && (
+          <div class="lcd-sheet" role="dialog" aria-label="节奏设置" data-testid="rhythm-prefs-sheet">
+            <div class="lcd-sheet-head">
+              <span
+                class="mono"
+                style={{
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                }}
+              >
+                <IconGear size={13} />
+                节奏设置
               </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <button
-                  type="button"
-                  class="lcd-btn mono tnum"
-                  style={{ minHeight: '22px', padding: '0 6px', fontSize: '10.5px' }}
-                  onClick={() => adjustOffset(-20)}
-                >
-                  -20
-                </button>
-                {prefs.audioOffsetMs !== 0 && (
-                  <button
-                    type="button"
-                    class="lcd-btn mono"
-                    style={{ minHeight: '22px', padding: '0 5px', fontSize: '10px' }}
-                    onClick={() => {
-                      audioEngine.playMechanicalClick('switch');
-                      onUpdatePrefs({ audioOffsetMs: 0 });
-                    }}
-                  >
-                    归零
-                  </button>
-                )}
-                <button
-                  type="button"
-                  class="lcd-btn mono tnum"
-                  style={{ minHeight: '22px', padding: '0 6px', fontSize: '10.5px' }}
-                  onClick={() => adjustOffset(20)}
-                >
-                  +20
-                </button>
-                <button
-                  type="button"
-                  class="lcd-btn"
-                  aria-label="收起延迟校准"
-                  style={{ minHeight: '22px', padding: '0 5px', fontSize: '10px' }}
-                  onClick={() => setCalOpen(false)}
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* ==================== SUB-MODE 1: 节拍器 ==================== */}
-          {subTab === 'metronome' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', flex: 1 }}>
-              <div
-                style={{
-                  flex: 1,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'center',
-                  gap: '12px',
+              <button
+                type="button"
+                class="lcd-btn active"
+                data-testid="rhythm-prefs-done"
+                style={{ minHeight: '36px', padding: '0 12px' }}
+                onClick={() => {
+                  audioEngine.playMechanicalClick('switch');
+                  triggerHaptic('tap');
+                  setPrefsSheetOpen(false);
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <PendulumSvg
-                    bpm={metroBpm}
-                    running={metroRunning}
-                    beatSeq={metroBeatSeq}
-                    isStrong={activeMetroBeat === 0}
-                    manualFlash={manualFlash}
-                  />
+                完成
+              </button>
+            </div>
 
-                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    <div class="row-between" style={{ alignItems: 'baseline' }}>
-                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
-                        <span
-                          class="mono tnum"
-                          style={{ fontSize: '34px', fontWeight: 900, lineHeight: 1, letterSpacing: '-0.03em' }}
-                        >
-                          {metroBpm}
-                        </span>
-                        <span class="mono" style={{ fontSize: '11px', fontWeight: 800 }}>
-                          BPM
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', gap: '3px' }}>
-                        <button
-                          type="button"
-                          class="lcd-btn mono"
-                          aria-label="减速 1 BPM"
-                          style={{ minHeight: '22px', padding: '0 6px' }}
-                          onClick={() => setMetroBpm((b) => clampBpm(b - 1))}
-                        >
-                          −1
-                        </button>
-                        <button
-                          type="button"
-                          class="lcd-btn mono"
-                          aria-label="加速 1 BPM"
-                          style={{ minHeight: '22px', padding: '0 6px' }}
-                          onClick={() => setMetroBpm((b) => clampBpm(b + 1))}
-                        >
-                          +1
-                        </button>
-                      </div>
-                    </div>
-
-                    <div class="row-between" style={{ fontSize: '10.5px', fontWeight: 700 }}>
-                      <span>{describeTempoZh(metroBpm)}</span>
-                      <span class="mono tnum" style={{ opacity: 0.78 }}>
-                        {metroCfg.id} 拍
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px', marginTop: '2px' }}>
-                      {METER_IDS.map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          class={`lcd-btn mono tnum ${metroMeter === m ? 'active' : ''}`}
-                          style={{ minHeight: '25px', padding: '0 3px', fontSize: '11px' }}
-                          onClick={() => {
-                            audioEngine.playMechanicalClick('switch');
-                            triggerHaptic('tap');
-                            setMetroMeter(m);
-                          }}
-                        >
-                          {m}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                <BeatStepBlocks
-                  count={metroCfg.beatsPerBar}
-                  activeIdx={activeMetroBeat}
-                  accents={metroCfg.accentPattern}
-                  pulseZero={manualFlash}
-                  minHeight={36}
-                />
-              </div>
-
-              <div class="lcd-footer">
-                <span class="mono tnum" style={{ fontSize: '10.5px' }}>
-                  {metroRunning ? `运行中 · 第 ${Math.max(1, activeMetroBeat + 1)}/${metroCfg.beatsPerBar} 拍` : tapHint}
+            <div class="lcd-sheet-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '5px' }}>
+              <div class="row-between">
+                <span style={{ fontSize: '11.5px', fontWeight: 800 }}>拍号切换</span>
+                <span class="mono tnum" style={{ fontSize: '10.5px', color: 'var(--lcd-mid)' }}>
+                  {subTab === 'twohand' ? '双手支持 4/4、3/4' : `当前 ${activeMeterId}`}
                 </span>
-                {prefs.muted ? (
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px' }}>
+                {SHEET_METER_ORDER.map((m) => {
+                  const isDisabled = subTab === 'twohand' && (m === '2/4' || m === '6/8');
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      disabled={isDisabled}
+                      class={`lcd-btn mono tnum ${activeMeterId === m ? 'active' : ''}`}
+                      style={{
+                        minHeight: '36px',
+                        padding: '0 4px',
+                        ...(isDisabled ? { opacity: 0.42, cursor: 'not-allowed' } : {}),
+                      }}
+                      onClick={() => handleSelectMeter(m)}
+                    >
+                      {m}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div class="lcd-sheet-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '5px' }}>
+              <div class="row-between">
+                <span style={{ fontSize: '11.5px', fontWeight: 800 }}>速度 BPM 快捷档</span>
+                <span class="mono tnum" style={{ fontSize: '10.5px', color: 'var(--lcd-mid)' }}>
+                  当前 {activeBpm} BPM
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
+                {BPM_PRESETS.map((preset) => (
                   <button
+                    key={preset.bpm}
                     type="button"
-                    class="lcd-inv-tag"
-                    onClick={() => {
-                      audioEngine.unlock();
-                      onUpdatePrefs({ muted: false });
-                    }}
+                    class={`lcd-btn tnum ${activeBpm === preset.bpm ? 'active' : ''}`}
+                    style={{ minHeight: '36px', padding: '0 4px', fontSize: '11px' }}
+                    onClick={() => handleSelectBpmPreset(preset.bpm)}
                   >
-                    静音 · 视觉打拍
+                    {preset.label}
                   </button>
-                ) : (
-                  <span class="mono" style={{ fontSize: '10px', opacity: 0.75 }}>
-                    {metroCfg.label.split('（')[1]?.replace('）', '') ?? ''}
-                  </span>
-                )}
+                ))}
               </div>
             </div>
-          )}
 
-          {/* ==================== SUB-MODE 2: 节奏视奏 ==================== */}
-          {subTab === 'sight' && (
-            <div style={S_LCD_COL}>
-              <PatternSwitchHeader
-                title={sightPattern.nameZh}
-                bpm={sightBpm}
-                nextLabel="换一条"
-                onRandom={() =>
-                  switchSightPattern(
-                    generateRhythmPattern(METERS[sightMeterId] ? sightMeterId : '4/4'),
-                    false,
-                  )
-                }
-                onNext={() => switchSightPattern(null, true)}
-              />
-
-              <div
-                style={{
-                  flex: 1,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'center',
-                  gap: '10px',
-                }}
-              >
-                <div class="lcd-dither-box" style={{ padding: '4px 4px 2px', background: 'transparent' }}>
-                  <RhythmStaffWithPlayhead
-                    notes={sightNotes}
-                    timeSignature={sightPattern.meter}
-                    totalBeats={sightPattern.totalBeats}
-                    height={118}
-                    maxHeight={124}
-                    playheadRef={sightPlayheadRef}
-                    ariaLabel={`节奏视奏谱面：${sightPattern.nameZh}`}
-                  />
-                </div>
-
-                <RollingHitRail
-                  deltasMs={recentDeltas}
-                  lastGrade={lastTapGrade}
-                  lastLabel={lastTapLabel}
-                />
+            <div class="lcd-sheet-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '5px' }}>
+              <div class="row-between">
+                <span style={{ fontSize: '11.5px', fontWeight: 800 }}>蓝牙/音频延迟校准</span>
+                <span class="mono tnum" style={{ fontSize: '10.5px', color: 'var(--lcd-mid)' }}>
+                  {prefs.audioOffsetMs > 0 ? `+${prefs.audioOffsetMs}ms` : `${prefs.audioOffsetMs}ms`}
+                </span>
               </div>
-
-              {session.phase === 'summary' && summary0 ? (
-                <div class="lcd-footer">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    <span class="lcd-inv-tag mono tnum">准确 {summary0.accuracyPercent}%</span>
-                    <span class="mono tnum" style={{ fontSize: '10.5px' }}>
-                      准{summary0.perfectCount}/{summary0.totalExpected} · 偏{summary0.earlyCount + summary0.lateCount} 漏{summary0.missCount}
-                    </span>
-                  </div>
-                  <SummaryActionPair
-                    retryLabel="重练"
-                    nextLabel="下一条"
-                    onRetry={startSight}
-                    onNext={() => switchSightPattern(null, true)}
-                  />
-                </div>
-              ) : (
-                <div class="lcd-footer">
-                  <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--lcd-ink)' }}>
-                    {session.phase === 'countin'
-                      ? `预备拍 ${session.beatDisplay}/${sightPattern.totalBeats}`
-                      : session.phase === 'playing'
-                        ? `演奏中 · 第 ${session.beatDisplay}/${sightPattern.totalBeats} 拍`
-                        : `${sightPattern.meter[0]}/${sightPattern.meter[1]} · ${sightPattern.expectedBeats.length} 击 · 按开始跟拍`}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ==================== SUB-MODE 3: 模仿敲击 ==================== */}
-          {subTab === 'echo' && (
-            <div style={S_LCD_COL}>
-              {prefs.muted && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
                 <button
                   type="button"
-                  class="lcd-inv-tag"
-                  style={{ width: '100%', justifyContent: 'space-between', padding: '4px 8px', fontSize: '11px' }}
+                  class="lcd-btn mono tnum"
+                  style={{ minHeight: '36px', padding: '0 4px' }}
+                  onClick={() => adjustOffset(-10)}
+                >
+                  -10ms
+                </button>
+                <button
+                  type="button"
+                  class={`lcd-btn ${prefs.audioOffsetMs === 0 ? 'active' : ''}`}
+                  style={{ minHeight: '36px', padding: '0 4px' }}
                   onClick={() => {
-                    audioEngine.unlock();
-                    onUpdatePrefs({ muted: false });
+                    audioEngine.playMechanicalClick('switch');
+                    triggerHaptic('tap');
+                    onUpdatePrefs({ audioOffsetMs: 0 });
                   }}
                 >
-                  <span>静音中 · 点开声音</span>
-                  <span class="mono">UNMUTE ▶</span>
+                  归零
                 </button>
-              )}
+                <button
+                  type="button"
+                  class="lcd-btn mono tnum"
+                  style={{ minHeight: '36px', padding: '0 4px' }}
+                  onClick={() => adjustOffset(10)}
+                >
+                  +10ms
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
-              <PatternSwitchHeader
-                title={session.phase === 'summary' ? `揭晓：${echoPattern.nameZh}` : '听觉模仿 · 盲听复现'}
-                bpm={echoBpm}
-                nextLabel="换一题"
-                onRandom={() => switchEchoPattern(generateRhythmPattern('4/4'), false)}
-                onNext={() => switchEchoPattern(null, true)}
+        {/* ==================== SUB-MODE 1: 节拍器 ==================== */}
+        {subTab === 'metronome' && (
+          <div style={S_LCD_COL}>
+            {!metroRunning && <div class="lcd-payoff">{PAYOFF_BY_SUBTAB.metronome}</div>}
+
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <PendulumSvg
+                  bpm={metroBpm}
+                  running={metroRunning}
+                  beatSeq={metroBeatSeq}
+                  isStrong={activeMetroBeat === 0}
+                  manualFlash={manualFlash}
+                />
+
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '5px' }}>
+                    <span
+                      class="mono tnum"
+                      style={{ fontSize: '36px', fontWeight: 900, lineHeight: 1, letterSpacing: '-0.03em' }}
+                    >
+                      {metroBpm}
+                    </span>
+                    <span class="mono" style={{ fontSize: '11.5px', fontWeight: 800 }}>
+                      BPM
+                    </span>
+                  </div>
+
+                  <div style={{ fontSize: '12px', fontWeight: 800 }}>
+                    {describeTempoZh(metroBpm)}
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <span class="lcd-inv-tag mono tnum">{metroCfg.id} 拍</span>
+                    <span class="mono" style={{ fontSize: '10.5px', color: 'var(--lcd-mid)', fontWeight: 700 }}>
+                      {metroCfg.label.split('（')[1]?.replace('）', '') ?? ''}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <BeatStepBlocks
+                count={metroCfg.beatsPerBar}
+                activeIdx={activeMetroBeat}
+                accents={metroCfg.accentPattern}
+                pulseZero={manualFlash}
+                minHeight={32}
               />
+            </div>
 
-              {session.phase !== 'summary' ? (
-                <>
+            <div class="lcd-footer">
+              <span class="mono tnum" style={{ fontSize: '10.5px' }}>
+                {metroRunning
+                  ? `运行中 · 第 ${Math.max(1, activeMetroBeat + 1)}/${metroCfg.beatsPerBar} 拍`
+                  : tapHint}
+              </span>
+              <span
+                class="mono"
+                style={{
+                  fontSize: '10px',
+                  color: 'var(--lcd-mid)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                }}
+              >
+                {prefs.muted ? (
+                  '已静音 · 视觉打拍'
+                ) : (
+                  <>
+                    点
+                    <IconGear size={11} />
+                    切拍号
+                  </>
+                )}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== SUB-MODE 2: 节奏视奏 ==================== */}
+        {subTab === 'sight' && (
+          <div style={S_LCD_COL}>
+            <div class="row-between">
+              <span style={S_ELLIPSIS}>{sightPattern.nameZh}</span>
+              <span class="lcd-inv-tag mono tnum">
+                {sightPattern.meter[0]}/{sightPattern.meter[1]} · {sightBpm} BPM
+              </span>
+            </div>
+
+            {session.phase === 'idle' && <div class="lcd-payoff">{PAYOFF_BY_SUBTAB.sight}</div>}
+
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+                gap: '6px',
+              }}
+            >
+              <div class="lcd-dither-box" style={{ padding: '3px 4px 2px', background: 'transparent' }}>
+                <RhythmStaffWithPlayhead
+                  notes={sightNotes}
+                  timeSignature={sightPattern.meter}
+                  totalBeats={sightPattern.totalBeats}
+                  width={360}
+                  height={100}
+                  maxHeight={106}
+                  playheadRef={sightPlayheadRef}
+                  ariaLabel={`节奏视奏谱面：${sightPattern.nameZh}`}
+                />
+              </div>
+
+              <RollingHitRail
+                deltasMs={recentDeltas}
+                lastGrade={lastTapGrade}
+                lastLabel={lastTapLabel}
+              />
+            </div>
+
+            {session.phase === 'summary' && summary0 ? (
+              <div class="lcd-footer">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flexWrap: 'wrap' }}>
+                  <span class="lcd-inv-tag mono tnum">准确 {summary0.accuracyPercent}%</span>
+                  <span class="mono tnum" style={{ fontSize: '10.5px' }}>
+                    准{summary0.perfectCount}/{summary0.totalExpected} 漏{summary0.missCount}
+                  </span>
+                </div>
+                {showSingleRescue && (
+                  <button
+                    type="button"
+                    class="lcd-rescue-btn"
+                    data-testid="rhythm-rescue-guide"
+                    onClick={handleOpenRescueGuide}
+                  >
+                    看第 4 课原理 →
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div class="lcd-footer">
+                <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--lcd-ink)' }}>
+                  {session.phase === 'countin'
+                    ? `预备拍 ${session.beatDisplay}/${sightPattern.totalBeats}`
+                    : session.phase === 'playing'
+                      ? `演奏中 · 第 ${session.beatDisplay}/${sightPattern.totalBeats} 拍`
+                      : `${sightPattern.expectedBeats.length} 击 · 按下方开始跟拍`}
+                </span>
+                {prefs.audioOffsetMs !== 0 && (
+                  <span class="mono tnum" style={{ fontSize: '10px', color: 'var(--lcd-mid)' }}>
+                    补偿 {prefs.audioOffsetMs > 0 ? `+${prefs.audioOffsetMs}` : prefs.audioOffsetMs}ms
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================== SUB-MODE 3: 模仿敲击 ==================== */}
+        {subTab === 'echo' && (
+          <div style={S_LCD_COL}>
+            <div class="row-between">
+              <span style={S_ELLIPSIS}>
+                {session.phase === 'summary' ? `揭晓：${echoPattern.nameZh}` : '听觉模仿 · 盲听复现'}
+              </span>
+              <span class="lcd-inv-tag mono tnum">
+                {echoPattern.meter[0]}/{echoPattern.meter[1]} · {echoBpm} BPM
+              </span>
+            </div>
+
+            {session.phase === 'idle' && <div class="lcd-payoff">{PAYOFF_BY_SUBTAB.echo}</div>}
+
+            {session.phase !== 'summary' ? (
+              <>
+                <div
+                  style={{
+                    flex: 1,
+                    minHeight: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'center',
+                    gap: '6px',
+                  }}
+                >
                   <div
+                    class="lcd-dither-box"
                     style={{
-                      flex: 1,
                       display: 'flex',
                       flexDirection: 'column',
                       justifyContent: 'center',
-                      gap: '10px',
+                      gap: '8px',
+                      padding: '8px 8px',
                     }}
                   >
-                    <div
-                      class="lcd-dither-box"
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'center',
-                        gap: '10px',
-                        padding: '12px 8px',
-                      }}
-                    >
-                      <div class="row-between">
-                        <span class="mono tnum" style={{ fontSize: '13px', fontWeight: 900 }}>
-                          {session.phase === 'idle' && '谱面已隐藏 · 先听示范'}
-                          {session.phase === 'countin' && `预备拍 ${session.beatDisplay}/${echoPattern.totalBeats}`}
-                          {session.phase === 'demo' && `先听示范... 第 ${session.beatDisplay}/${echoPattern.totalBeats} 拍`}
-                          {session.phase === 'playing' && `轮到你敲！第 ${session.beatDisplay}/${echoPattern.totalBeats} 拍`}
-                        </span>
-                        <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 700 }}>
-                          {echoPattern.meter[0]}/{echoPattern.meter[1]}
-                        </span>
-                      </div>
-
-                      <BeatStepBlocks
-                        count={echoPattern.totalBeats}
-                        activeIdx={session.isRunning ? session.beatDisplay - 1 : -1}
-                        minHeight={34}
-                      />
+                    <div class="row-between">
+                      <span class="mono tnum" style={{ fontSize: '12.5px', fontWeight: 900 }}>
+                        {session.phase === 'idle' && (prefs.muted ? '已静音 · 请先开启声音' : '谱面已隐藏 · 先听示范')}
+                        {session.phase === 'countin' && `预备拍 ${session.beatDisplay}/${echoPattern.totalBeats}`}
+                        {session.phase === 'demo' && `先听示范... 第 ${session.beatDisplay}/${echoPattern.totalBeats} 拍`}
+                        {session.phase === 'playing' && `轮到你敲！第 ${session.beatDisplay}/${echoPattern.totalBeats} 拍`}
+                      </span>
+                      <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 700 }}>
+                        {echoPattern.meter[0]}/{echoPattern.meter[1]}
+                      </span>
                     </div>
 
-                    <RollingHitRail
-                      deltasMs={recentDeltas}
-                      lastGrade={lastTapGrade}
-                      lastLabel={lastTapLabel}
+                    <BeatStepBlocks
+                      count={echoPattern.totalBeats}
+                      activeIdx={session.isRunning ? session.beatDisplay - 1 : -1}
+                      minHeight={32}
                     />
                   </div>
 
-                  <div class="lcd-footer">
-                    <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--lcd-ink)' }}>
-                      {session.phase === 'demo'
-                        ? '听完即刻接棒（支持提前抢第一拍）'
-                        : session.phase === 'playing'
-                          ? '敲出刚才听到的节奏'
-                          : '完成后揭晓谱面与逐拍误差'}
-                    </span>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div
-                    style={{
-                      flex: 1,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'center',
-                      gap: '10px',
-                    }}
-                  >
-                    <div class="lcd-dither-box" style={{ padding: '2px 4px', background: 'transparent' }}>
-                      <RhythmStaffWithPlayhead
-                        notes={echoRevealedNotes}
-                        timeSignature={echoPattern.meter}
-                        totalBeats={echoPattern.totalBeats}
-                        width={380}
-                        height={118}
-                        maxHeight={124}
-                        ariaLabel={`模仿节奏揭晓谱面：${echoPattern.nameZh}`}
-                      />
-                    </div>
-
-                    {/* Per-beat error report */}
-                    <div class="row-wrap" style={{ gap: '4px' }}>
-                      {echoPattern.expectedBeats.map((beatOffset, idx) => {
-                        const g = grades0.get(idx) ?? 'miss';
-                        const d = deltas0.get(idx);
-                        const tag =
-                          g === 'miss'
-                            ? '漏'
-                            : g === 'perfect'
-                              ? `准${d !== undefined && d > 0 ? `+${d}` : (d ?? 0)}`
-                              : g === 'early'
-                                ? `早${d ?? 0}`
-                                : `晚+${d ?? 0}`;
-                        return (
-                          <span
-                            key={idx}
-                            class={`mono tnum ${g === 'perfect' ? 'lcd-inv-tag' : 'lcd-btn'}`}
-                            style={{ minHeight: '20px', padding: '1px 5px', fontSize: '10px', cursor: 'default' }}
-                          >
-                            {formatBeatLabel(beatOffset)}:{tag}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {summary0 && (
-                    <div class="lcd-footer">
-                      <span class="lcd-inv-tag mono tnum">
-                        准确 {summary0.accuracyPercent}% ({summary0.perfectCount}/{summary0.totalExpected})
-                      </span>
-                      <SummaryActionPair
-                        retryLabel="重听"
-                        nextLabel="下一题"
-                        onRetry={startEcho}
-                        onNext={() => switchEchoPattern(null, true)}
-                      />
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-
-          {/* ==================== SUB-MODE 4: 双手分家 ==================== */}
-          {subTab === 'twohand' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', flex: 1 }}>
-              <div class="row-between" style={{ gap: '4px' }}>
-                <div style={{ display: 'flex', gap: '3px' }}>
-                  {TWO_HAND_DRILLS.map((item, idx) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      class={`lcd-btn mono tnum ${drillIdx === idx ? 'active' : ''}`}
-                      style={{ minHeight: '21px', padding: '0 5px', fontSize: '10px' }}
-                      onClick={() => selectDrill(idx)}
-                    >
-                      L{item.level}
-                    </button>
-                  ))}
+                  <RollingHitRail
+                    deltasMs={recentDeltas}
+                    lastGrade={lastTapGrade}
+                    lastLabel={lastTapLabel}
+                  />
                 </div>
-                <span class="lcd-inv-tag mono tnum">{twoHandBpm} BPM</span>
-              </div>
 
-              {/* Dual Beat-Aligned Staves: RH above LH, Beat 3 aligned above Beat 3 */}
+                <div class="lcd-footer">
+                  <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--lcd-ink)' }}>
+                    {session.phase === 'demo'
+                      ? '听完即刻接棒（支持提前抢第一拍）'
+                      : session.phase === 'playing'
+                        ? '敲出刚才听到的节奏'
+                        : '完成后揭晓谱面与逐拍误差'}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div
+                  style={{
+                    flex: 1,
+                    minHeight: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <div class="lcd-dither-box" style={{ padding: '2px 4px', background: 'transparent' }}>
+                    <RhythmStaffWithPlayhead
+                      notes={echoRevealedNotes}
+                      timeSignature={echoPattern.meter}
+                      totalBeats={echoPattern.totalBeats}
+                      width={360}
+                      height={100}
+                      maxHeight={106}
+                      ariaLabel={`模仿节奏揭晓谱面：${echoPattern.nameZh}`}
+                    />
+                  </div>
+
+                  {/* Per-beat error report (non-interactive status badges) */}
+                  <div class="row-wrap" style={{ gap: '4px' }}>
+                    {echoPattern.expectedBeats.map((beatOffset, idx) => {
+                      const g = grades0.get(idx) ?? 'miss';
+                      const d = deltas0.get(idx);
+                      const tag =
+                        g === 'miss'
+                          ? '漏'
+                          : g === 'perfect'
+                            ? `准${d !== undefined && d > 0 ? `+${d}` : (d ?? 0)}`
+                            : g === 'early'
+                              ? `早${d ?? 0}`
+                              : `晚+${d ?? 0}`;
+                      return (
+                        <span
+                          key={idx}
+                          class={`mono tnum ${g === 'perfect' ? 'lcd-inv-tag' : ''}`}
+                          style={
+                            g === 'perfect'
+                              ? { padding: '1px 5px', fontSize: '10px' }
+                              : {
+                                  border: '1.5px solid var(--lcd-ink)',
+                                  borderRadius: '2px',
+                                  padding: '1px 5px',
+                                  fontSize: '10px',
+                                  fontWeight: 700,
+                                }
+                          }
+                        >
+                          {formatBeatLabel(beatOffset)}:{tag}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {summary0 && (
+                  <div class="lcd-footer">
+                    <span class="lcd-inv-tag mono tnum">
+                      准确 {summary0.accuracyPercent}% ({summary0.perfectCount}/{summary0.totalExpected})
+                    </span>
+                    {showSingleRescue && (
+                      <button
+                        type="button"
+                        class="lcd-rescue-btn"
+                        data-testid="rhythm-rescue-guide"
+                        onClick={handleOpenRescueGuide}
+                      >
+                        看第 4 课原理 →
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* ==================== SUB-MODE 4: 双手分家 ==================== */}
+        {subTab === 'twohand' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1, minHeight: 0 }}>
+            <div class="row-between" style={{ gap: '6px' }}>
+              <span style={S_ELLIPSIS}>
+                L{drill.level}/{TWO_HAND_DRILLS.length} · {drill.nameZh.split('（')[0]}
+              </span>
+              <span class="lcd-inv-tag mono tnum">{twoHandBpm} BPM</span>
+            </div>
+
+            {session.phase === 'idle' && <div class="lcd-payoff">{PAYOFF_BY_SUBTAB.twohand}</div>}
+
+            {/* Dual Beat-Aligned Staves: RH above LH, Beat 3 aligned above Beat 3 */}
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+              }}
+            >
               <div
                 style={{
                   border: '1.5px solid var(--lcd-ink)',
@@ -1747,15 +1945,15 @@ export function RhythmPage(props: RhythmPageProps) {
                   padding: '3px 4px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: '2px',
+                  gap: '1px',
                 }}
               >
                 <div class="row-between" style={{ padding: '0 2px' }}>
-                  <span class="mono" style={{ fontSize: '10px', fontWeight: 800 }}>
+                  <span class="mono" style={{ fontSize: '9.5px', fontWeight: 800 }}>
                     RH 右手<span class="desktop-kbd-hint"> [J]</span>
                   </span>
-                  <span class="mono tnum" style={{ fontSize: '10px', fontWeight: 700 }}>
-                    {eval1 ? formatTapFeedback(eval1) : drill.nameZh.split('（')[0]}
+                  <span class="mono tnum" style={{ fontSize: '9.5px', fontWeight: 700 }}>
+                    {eval1 ? formatTapFeedback(eval1) : `${drill.meter[0]}/${drill.meter[1]}`}
                   </span>
                 </div>
                 <RhythmStaffWithPlayhead
@@ -1763,7 +1961,7 @@ export function RhythmPage(props: RhythmPageProps) {
                   timeSignature={drill.meter}
                   totalBeats={drill.totalBeats}
                   width={440}
-                  height={92}
+                  height={86}
                   playheadRef={rightPlayheadRef}
                   ariaLabel={`右手节奏谱：${drill.nameZh}`}
                 />
@@ -1771,11 +1969,11 @@ export function RhythmPage(props: RhythmPageProps) {
                 <div style={{ borderTop: '1px dashed var(--lcd-mid)', margin: '1px 0' }} />
 
                 <div class="row-between" style={{ padding: '0 2px' }}>
-                  <span class="mono" style={{ fontSize: '10px', fontWeight: 800 }}>
+                  <span class="mono" style={{ fontSize: '9.5px', fontWeight: 800 }}>
                     LH 左手<span class="desktop-kbd-hint"> [F]</span>
                   </span>
-                  <span class="mono tnum" style={{ fontSize: '10px', fontWeight: 700 }}>
-                    {eval0 ? formatTapFeedback(eval0) : `${drill.meter[0]}/${drill.meter[1]}`}
+                  <span class="mono tnum" style={{ fontSize: '9.5px', fontWeight: 700 }}>
+                    {eval0 ? formatTapFeedback(eval0) : `${drill.leftBeats.length} 击`}
                   </span>
                 </div>
                 <RhythmStaffWithPlayhead
@@ -1783,73 +1981,88 @@ export function RhythmPage(props: RhythmPageProps) {
                   timeSignature={drill.meter}
                   totalBeats={drill.totalBeats}
                   width={440}
-                  height={92}
+                  height={86}
                   playheadRef={leftPlayheadRef}
                   ariaLabel={`左手节奏谱：${drill.nameZh}`}
                 />
               </div>
-
-              <div
-                style={{
-                  fontSize: '10.5px',
-                  fontWeight: 700,
-                  lineHeight: 1.35,
-                  color: 'var(--lcd-ink)',
-                  padding: '0 2px',
-                }}
-              >
-                {drill.tipZh}
-              </div>
-
-              <div class="lcd-footer">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <span class="lcd-inv-tag mono tnum">
-                    LH {liveLhAcc !== null ? `${liveLhAcc}%` : '--'}
-                  </span>
-                  <span class="lcd-inv-tag mono tnum">
-                    RH {liveRhAcc !== null ? `${liveRhAcc}%` : '--'}
-                  </span>
-                </div>
-
-                {session.phase === 'summary' && summary0 && summary1 ? (
-                  <SummaryActionPair
-                    retryLabel="重练"
-                    nextLabel="下一关"
-                    onRetry={startTwoHand}
-                    onNext={() => selectDrill((drillIdx + 1) % TWO_HAND_DRILLS.length)}
-                  />
-                ) : (
-                  <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 700 }}>
-                    {session.phase === 'countin'
-                      ? `预备拍 ${session.beatDisplay}/${drill.totalBeats}`
-                      : session.phase === 'playing'
-                        ? `第 ${session.beatDisplay}/${drill.totalBeats} 拍`
-                        : '按开始跟拍'}
-                  </span>
-                )}
-              </div>
             </div>
-          )}
-        </div>
-      </section>
 
-      {/* ZONE 3: Braun ET66 Tactile Control Strip */}
-      <BraunControlStrip
-        combo={combo}
-        comboSweep={comboSweep}
-        hideCombo={subTab === 'metronome'}
-        rockerLabel="BPM − / +"
-        onRockerMinus={() => adjustActiveBpm(-5)}
-        onRockerPlus={() => adjustActiveBpm(5)}
-        actionLabel={actionLabel}
-        actionTestId={subTab === 'metronome' ? 'metro-toggle' : undefined}
-        onAction={handlePrimaryAction}
-        muted={prefs.muted}
-        onToggleMute={() => onUpdatePrefs({ muted: !prefs.muted })}
-      />
+            <div class="lcd-footer">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                <span class="lcd-inv-tag mono tnum">
+                  LH {liveLhAcc !== null ? `${liveLhAcc}%` : '--'}
+                </span>
+                <span class="lcd-inv-tag mono tnum">
+                  RH {liveRhAcc !== null ? `${liveRhAcc}%` : '--'}
+                </span>
+              </div>
+
+              {showTwoHandRescue ? (
+                <button
+                  type="button"
+                  class="lcd-rescue-btn"
+                  data-testid="rhythm-rescue-guide"
+                  onClick={handleOpenRescueGuide}
+                >
+                  看第 4 课原理 →
+                </button>
+              ) : (
+                <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 700 }}>
+                  {session.phase === 'countin'
+                    ? `预备拍 ${session.beatDisplay}/${drill.totalBeats}`
+                    : session.phase === 'playing'
+                      ? `第 ${session.beatDisplay}/${drill.totalBeats} 拍`
+                      : session.phase === 'summary'
+                        ? '本轮完成'
+                        : '按下方开始跟拍'}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+      </ScreenWell>
+
+      {/* ZONE 3: Ergonomic Braun ActionBar (Metronome BpmStepper vs Practice Action Pair) */}
+      <ActionBar>
+        {subTab === 'metronome' ? (
+          <>
+            <BpmStepper
+              bpm={metroBpm}
+              min={MIN_BPM}
+              max={MAX_BPM}
+              onMinus={() => changeBpm(metroBpm - 5)}
+              onPlus={() => changeBpm(metroBpm + 5)}
+            />
+            <ActionButton
+              variant="primary"
+              icon={metroRunning ? <IconStop /> : <IconPlay />}
+              label={metroRunning ? '停止' : '开始节拍'}
+              testId="rhythm-primary-btn"
+              onClick={toggleMetronome}
+            />
+          </>
+        ) : (
+          <>
+            <ActionButton
+              variant="secondary"
+              label="换一条"
+              testId="rhythm-next-pattern"
+              onClick={handleNextPattern}
+            />
+            <ActionButton
+              variant="primary"
+              icon={session.isRunning ? <IconStop /> : <IconPlay />}
+              label={session.isRunning ? '停止' : '开始练习'}
+              testId="rhythm-primary-btn"
+              onClick={handleToggleSession}
+            />
+          </>
+        )}
+      </ActionBar>
 
       {/* ZONE 4: Swappable Lower Hardware Deck — Concave Mechanical Drum Pads */}
-      <LowerHardwareDeck leftLabel="MOD-B · MECHANICAL DRUM PADS" rightLabel={deckRightLabel}>
+      <LowerHardwareDeck leftLabel={deckLeftLabel} rightLabel={deckRightLabel}>
         {subTab === 'metronome' && (
           <div class="pk-drum-grid">
             <DrumPad
