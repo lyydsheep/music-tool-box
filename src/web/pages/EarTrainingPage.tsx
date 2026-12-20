@@ -27,9 +27,11 @@ import {
   generateMelodyQuestion,
   generateQualityQuestion,
 } from '../../core/engine/generators/earTraining';
+import { StaffNoteInput } from '../../core/engraving/staffLayout';
 import { MistakeEntry } from '../../core/engine/session';
 import { formatPitchLabel } from '../../core/music/pitch';
 import { BraunControlStrip, LowerHardwareDeck } from '../components/HandheldShell';
+import { IntervalDistanceViz } from '../components/LcdWidgets';
 import { PianoKeyboard } from '../components/PianoKeyboard';
 import { StaffView } from '../components/StaffView';
 
@@ -62,6 +64,13 @@ const QUALITY_SWITCH_COPY: Readonly<Record<QualityAnswerId, { title: string; sub
   P5: { title: '纯五度 · P5', sub: '7 半音' },
   M3: { title: '大三度 · M3', sub: '4 半音' },
   M2: { title: '大二度 · M2', sub: '2 半音' },
+};
+
+const INTERVAL_SEMITONES: Readonly<Partial<Record<QualityAnswerId, number>>> = {
+  P8: 12,
+  P5: 7,
+  M3: 4,
+  M2: 2,
 };
 
 interface EarSession {
@@ -149,219 +158,307 @@ function directionAnswerShortZh(answer: DirectionAnswer): string {
 
 function DirectionSonarSvg(props: {
   playingStep: number | null;
-  revealed: DirectionQuestion | null;
+  isPlaying: boolean;
 }) {
-  const active = props.playingStep !== null;
+  const { isPlaying } = props;
   const step0 = props.playingStep === 0;
   const step1 = props.playingStep === 1;
-  const dirArrow =
-    props.revealed?.expected === 'higher'
-      ? '↗'
-      : props.revealed?.expected === 'lower'
-        ? '↘'
-        : props.revealed?.expected === 'same'
-          ? '='
-          : null;
 
   return (
     <svg
-      width="108"
-      height="78"
-      viewBox="0 0 108 78"
+      width="140"
+      height="102"
+      viewBox="0 0 148 108"
       fill="none"
       aria-hidden="true"
-      style={{ display: 'block', flexShrink: 0 }}
+      style={{ display: 'block', maxWidth: '100%', height: 'auto', flexShrink: 0 }}
     >
       {/* Outer concentric 1-bit sonar rings */}
       <circle
-        cx="54"
-        cy="39"
-        r="35"
+        cx="74"
+        cy="54"
+        r="48"
         stroke="#181A17"
-        stroke-width={step1 ? '2' : '1'}
-        stroke-dasharray={step1 ? 'none' : '3 3'}
+        stroke-width={step1 ? '2.2' : '1.1'}
+        stroke-dasharray={step1 ? 'none' : '4 3'}
         opacity={step1 ? '1' : '0.45'}
       />
       <circle
-        cx="54"
-        cy="39"
-        r="26"
+        cx="74"
+        cy="54"
+        r="35"
         stroke="#181A17"
-        stroke-width={active ? '1.8' : '1.1'}
-        stroke-dasharray={step0 ? 'none' : '2 2'}
-        opacity={active ? '0.95' : '0.62'}
+        stroke-width={isPlaying ? '2' : '1.2'}
+        stroke-dasharray={step0 ? 'none' : '3 2.5'}
+        opacity={isPlaying ? '0.95' : '0.65'}
       />
+
+      {/* Crisp 1-bit expanding pulse rings strictly while audio is playing */}
+      {isPlaying && (
+        <g>
+          <circle cx="74" cy="54" r="22" stroke="#181A17" stroke-width="2" fill="none">
+            <animate attributeName="r" values="22;36;49" dur="0.58s" repeatCount="indefinite" />
+            <animate attributeName="opacity" values="1;0.75;0" dur="0.58s" repeatCount="indefinite" />
+          </circle>
+          <circle
+            cx="74"
+            cy="54"
+            r="22"
+            stroke="#181A17"
+            stroke-width="1.5"
+            stroke-dasharray="4 3"
+            fill="none"
+          >
+            <animate
+              attributeName="r"
+              values="22;36;49"
+              dur="0.58s"
+              begin="0.29s"
+              repeatCount="indefinite"
+            />
+            <animate
+              attributeName="opacity"
+              values="0.9;0.6;0"
+              dur="0.58s"
+              begin="0.29s"
+              repeatCount="indefinite"
+            />
+          </circle>
+        </g>
+      )}
+
+      {/* Center hub */}
       <circle
-        cx="54"
-        cy="39"
-        r="17"
-        fill={active ? '#181A17' : 'none'}
+        cx="74"
+        cy="54"
+        r="22"
+        fill={isPlaying ? '#181A17' : 'none'}
         stroke="#181A17"
-        stroke-width="1.6"
+        stroke-width="1.8"
       />
 
       {/* Radar wave arcs on left & right when sounding */}
-      {active && (
-        <>
+      {isPlaying && (
+        <g>
           <path
-            d="M12 24 A 24 24 0 0 0 12 54"
+            d="M19 32 A 34 34 0 0 0 19 76"
             stroke="#181A17"
-            stroke-width={step1 ? '2.2' : '1.4'}
+            stroke-width={step1 ? '2.4' : '1.6'}
             stroke-linecap="round"
           />
           <path
-            d="M96 24 A 24 24 0 0 1 96 54"
+            d="M129 32 A 34 34 0 0 1 129 76"
             stroke="#181A17"
-            stroke-width={step1 ? '2.2' : '1.4'}
+            stroke-width={step1 ? '2.4' : '1.6'}
             stroke-linecap="round"
           />
-        </>
+          <path
+            d="M10 24 A 44 44 0 0 0 10 84"
+            stroke="#181A17"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          >
+            <animate
+              attributeName="opacity"
+              values="0.2;1;0.2"
+              dur="0.48s"
+              calcMode="discrete"
+              repeatCount="indefinite"
+            />
+          </path>
+          <path
+            d="M138 24 A 44 44 0 0 1 138 84"
+            stroke="#181A17"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          >
+            <animate
+              attributeName="opacity"
+              values="0.2;1;0.2"
+              dur="0.48s"
+              calcMode="discrete"
+              repeatCount="indefinite"
+            />
+          </path>
+        </g>
       )}
 
       {/* Center speaker glyph (inverted when sounding) */}
       <polygon
-        points="46,35 50,35 55,31 55,47 50,43 46,43"
-        fill={active ? '#CAD2C0' : '#181A17'}
+        points="63,48.5 68.5,48.5 75.5,43 75.5,65 68.5,59.5 63,59.5"
+        fill={isPlaying ? '#CAD2C0' : '#181A17'}
       />
       <path
-        d="M58 35.5 C60.4 37.5 60.4 40.5 58 42.5"
-        stroke={active ? '#CAD2C0' : '#181A17'}
-        stroke-width="1.6"
+        d="M79.5 49 C82.8 51.8 82.8 56.2 79.5 59"
+        stroke={isPlaying ? '#CAD2C0' : '#181A17'}
+        stroke-width="1.8"
         stroke-linecap="round"
       />
-      {active && (
+      {isPlaying && (
         <path
-          d="M61 32.8 C64.5 36.2 64.5 41.8 61 45.2"
+          d="M83.5 45.2 C88.2 49.8 88.2 58.2 83.5 62.8"
           stroke="#CAD2C0"
-          stroke-width="1.5"
+          stroke-width="1.7"
           stroke-linecap="round"
         />
       )}
 
-      {/* Crisp corner tick marks */}
-      <line x1="54" y1="1" x2="54" y2="5" stroke="#181A17" stroke-width="1.2" />
-      <line x1="54" y1="73" x2="54" y2="77" stroke="#181A17" stroke-width="1.2" />
-
-      {/* Direction reveal badge on upper right */}
-      {dirArrow && (
-        <g>
-          <rect x="82" y="3" width="22" height="18" rx="2" fill="#181A17" />
-          <text
-            x="93"
-            y="16"
-            fill="#CAD2C0"
-            font-size="12"
-            font-weight="800"
-            text-anchor="middle"
-          >
-            {dirArrow}
-          </text>
-        </g>
-      )}
+      {/* Crisp vertical calibration tick marks */}
+      <line x1="74" y1="1" x2="74" y2="6" stroke="#181A17" stroke-width="1.4" />
+      <line x1="74" y1="102" x2="74" y2="107" stroke="#181A17" stroke-width="1.4" />
     </svg>
+  );
+}
+
+function SonarPlayPill(props: { isPlaying: boolean }) {
+  return (
+    <span
+      class="mono"
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: '4px',
+        minWidth: '88px',
+        fontSize: '10px',
+        fontWeight: 800,
+        letterSpacing: '0.04em',
+        border: '1.5px solid var(--lcd-ink)',
+        borderRadius: '999px',
+        padding: '2px 9px',
+        background: props.isPlaying ? 'var(--lcd-ink)' : 'var(--lcd-bg)',
+        color: props.isPlaying ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
+        textShadow: props.isPlaying ? 'none' : undefined,
+      }}
+    >
+      {props.isPlaying ? '● 播放中...' : '▶ 点击听音'}
+    </span>
   );
 }
 
 function QualityWaveformSvg(props: {
   styleMode: PlaybackStyle;
-  playing: boolean;
+  isPlaying: boolean;
   noteCount: number;
 }) {
-  const barHeights =
-    props.styleMode === 'block'
-      ? [16, 28, 38, 28, 16, 32, 22]
-      : [10, 16, 22, 28, 34, 24, 14];
+  const { isPlaying, styleMode, noteCount } = props;
+  const leftBars =
+    styleMode === 'block' ? [20, 38, 56, 44, 28] : [14, 24, 34, 46, 56];
+  const rightBars =
+    styleMode === 'block' ? [28, 44, 56, 38, 20] : [56, 46, 34, 24, 14];
+  const cy = 44;
+
+  const renderBar = (key: string, x: number, baseH: number, idx: number, filledWhenIdle: boolean) => {
+    const y = cy - baseH / 2;
+    const peakH = Math.min(76, baseH + 16);
+    const lowH = Math.max(12, Math.round(baseH * 0.5));
+    const beginSec = styleMode === 'arpeggio' ? (idx * 0.07).toFixed(2) : ((idx % 2) * 0.08).toFixed(2);
+    const durSec = styleMode === 'arpeggio' ? '0.48s' : '0.40s';
+
+    return (
+      <rect
+        key={key}
+        x={x}
+        y={y}
+        width="8"
+        height={baseH}
+        rx="1.5"
+        fill={isPlaying || filledWhenIdle ? '#181A17' : 'none'}
+        stroke="#181A17"
+        stroke-width="1.6"
+        opacity={isPlaying ? '1' : filledWhenIdle ? '0.84' : '0.92'}
+      >
+        {isPlaying && (
+          <>
+            <animate
+              attributeName="height"
+              values={`${baseH};${peakH};${lowH};${baseH}`}
+              dur={durSec}
+              begin={`${beginSec}s`}
+              repeatCount="indefinite"
+            />
+            <animate
+              attributeName="y"
+              values={`${cy - baseH / 2};${cy - peakH / 2};${cy - lowH / 2};${cy - baseH / 2}`}
+              dur={durSec}
+              begin={`${beginSec}s`}
+              repeatCount="indefinite"
+            />
+          </>
+        )}
+      </rect>
+    );
+  };
 
   return (
     <svg
-      width="148"
-      height="54"
-      viewBox="0 0 148 54"
+      width="236"
+      height="88"
+      viewBox="0 0 236 88"
       fill="none"
       aria-hidden="true"
-      style={{ display: 'block', flexShrink: 0 }}
+      style={{ display: 'block', maxWidth: '100%', height: 'auto', flexShrink: 0 }}
     >
       {/* 1-bit horizontal baseline */}
       <line
         x1="4"
-        y1="27"
-        x2="144"
-        y2="27"
+        y1={cy}
+        x2="232"
+        y2={cy}
         stroke="#181A17"
-        stroke-width="1"
-        stroke-dasharray="2 2"
+        stroke-width="1.1"
+        stroke-dasharray="3 2.5"
         opacity="0.55"
       />
 
-      {/* Left waveform bars */}
-      {barHeights.slice(0, 3).map((h, i) => {
-        const x = 10 + i * 11;
-        const bh = props.playing ? Math.min(44, h + 6) : h;
-        const y = 27 - bh / 2;
-        return (
-          <rect
-            key={`l-${i}`}
-            x={x}
-            y={y}
-            width="6"
-            height={bh}
-            rx="1"
-            fill={props.playing ? '#181A17' : 'none'}
-            stroke="#181A17"
-            stroke-width="1.5"
-          />
-        );
-      })}
+      {/* Left 5 waveform bars */}
+      {leftBars.map((h, i) => renderBar(`l-${i}`, 10 + i * 14, h, i, false))}
 
       {/* Center sonar speaker circle */}
       <circle
-        cx="74"
-        cy="27"
-        r="21"
+        cx="118"
+        cy={cy}
+        r="32"
         stroke="#181A17"
-        stroke-width="1.1"
-        stroke-dasharray={props.playing ? 'none' : '2 2'}
-        opacity={props.playing ? '0.95' : '0.55'}
+        stroke-width={isPlaying ? '1.6' : '1.2'}
+        stroke-dasharray={isPlaying ? 'none' : '3 2.5'}
+        opacity={isPlaying ? '0.95' : '0.55'}
       />
+      {isPlaying && (
+        <circle cx="118" cy={cy} r="21" stroke="#181A17" stroke-width="1.8" fill="none">
+          <animate attributeName="r" values="21;31;39" dur="0.54s" repeatCount="indefinite" />
+          <animate attributeName="opacity" values="1;0.65;0" dur="0.54s" repeatCount="indefinite" />
+        </circle>
+      )}
       <circle
-        cx="74"
-        cy="27"
-        r="14.5"
-        fill={props.playing ? '#181A17' : 'none'}
+        cx="118"
+        cy={cy}
+        r="21"
+        fill={isPlaying ? '#181A17' : 'none'}
         stroke="#181A17"
-        stroke-width="1.6"
+        stroke-width="1.8"
       />
       <polygon
-        points="67,23.5 70.5,23.5 75,20 75,34 70.5,30.5 67,30.5"
-        fill={props.playing ? '#CAD2C0' : '#181A17'}
+        points="108,39 113,39 119.5,33.5 119.5,54.5 113,49 108,49"
+        fill={isPlaying ? '#CAD2C0' : '#181A17'}
       />
       <path
-        d="M78 24 C80 25.8 80 28.2 78 30"
-        stroke={props.playing ? '#CAD2C0' : '#181A17'}
-        stroke-width="1.5"
+        d="M123.5 39.2 C126.6 41.8 126.6 46.2 123.5 48.8"
+        stroke={isPlaying ? '#CAD2C0' : '#181A17'}
+        stroke-width="1.7"
         stroke-linecap="round"
       />
+      {isPlaying && (
+        <path
+          d="M127.2 35.8 C131.4 40 131.4 48 127.2 52.2"
+          stroke="#CAD2C0"
+          stroke-width="1.6"
+          stroke-linecap="round"
+        />
+      )}
 
-      {/* Right waveform bars */}
-      {barHeights.slice(3, 6).map((h, i) => {
-        const x = 106 + i * 11;
-        const bh = props.playing ? Math.min(44, h + 6) : h;
-        const y = 27 - bh / 2;
-        return (
-          <rect
-            key={`r-${i}`}
-            x={x}
-            y={y}
-            width="6"
-            height={bh}
-            rx="1"
-            fill={props.playing || i < props.noteCount ? '#181A17' : 'none'}
-            stroke="#181A17"
-            stroke-width="1.5"
-            opacity={props.playing ? '1' : '0.82'}
-          />
-        );
-      })}
+      {/* Right 5 waveform bars */}
+      {rightBars.map((h, i) => renderBar(`r-${i}`, 162 + i * 14, h, i + 2, i < noteCount))}
     </svg>
   );
 }
@@ -836,11 +933,13 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
       }
       return;
     }
-    // Melody: + advances to next question (or restarts when finished)
+    // Melody: + advances only once completed (never silently skips an unanswered phrase)
     if (sessionRef.current.finished) {
       startFreshSession('melody');
-    } else {
+    } else if (melodyStateRef.current.completed) {
       handleAdvanceNext();
+    } else {
+      setMelodyFeedback({ kind: 'info', text: '请先弹完当前短句' });
     }
   };
 
@@ -893,11 +992,26 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
   };
 
   const renderDirectionLcd = (q: DirectionQuestion) => {
-    const absDelta = Math.abs(q.semitoneDelta);
-    const intervalReveal =
-      q.expected === 'same'
-        ? `${q.first.name} = ${q.second.name} · 同音`
-        : `${q.first.name} → ${q.second.name} · ${q.expected === 'higher' ? '高' : '低'} ${absDelta} 半音`;
+    const vizTitle =
+      q.expected === 'higher'
+        ? '上行 · 第二音更高'
+        : q.expected === 'lower'
+          ? '下行 · 第二音更低'
+          : '同音';
+    const vizSubtitle = dirReveal
+      ? dirReveal.evalResult.correct
+        ? '答对了'
+        : '答错了'
+      : undefined;
+    const footerTakeaway = dirReveal
+      ? !dirReveal.evalResult.correct
+        ? `你选 ${directionAnswerShortZh(dirReveal.chosen)}`
+        : q.expected === 'higher'
+          ? '音高向右上升'
+          : q.expected === 'lower'
+            ? '音高向左下降'
+            : '两音落在同一键'
+      : '';
 
     return (
       <Fragment>
@@ -921,77 +1035,155 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
           </div>
         </div>
 
-        <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '8px',
-            padding: '2px 4px',
-          }}
-        >
-          {/* Left slot: Note 01 */}
+        {dirReveal ? (
           <div
             style={{
-              flex: '1',
-              border: '1.5px solid var(--lcd-ink)',
-              borderRadius: '3px',
-              padding: '6px 4px',
-              textAlign: 'center',
-              background: playingStep === 0 ? 'var(--lcd-ink)' : 'transparent',
-              color: playingStep === 0 ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
-              textShadow: playingStep === 0 ? 'none' : undefined,
-            }}
-          >
-            <div class="mono" style={{ fontSize: '9px', fontWeight: 700, opacity: 0.78 }}>
-              NOTE 01
-            </div>
-            <div class="mono tnum" style={{ fontSize: '15px', fontWeight: 800, marginTop: '2px' }}>
-              {dirReveal ? q.first.name : playingStep === 0 ? '♪' : '··'}
-            </div>
-          </div>
-
-          {/* Center tappable 1-bit sonar */}
-          <button
-            type="button"
-            aria-label="播放两音对比"
-            onClick={() => {
-              audioEngine.playMechanicalClick('switch');
-              playQuestionAudio(q);
-            }}
-            style={{
+              flex: 1,
               display: 'flex',
               flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '2px',
+              justifyContent: 'flex-start',
+              paddingTop: 'clamp(6px, 2dvh, 18px)',
+              gap: '10px',
             }}
           >
-            <DirectionSonarSvg playingStep={playingStep} revealed={dirReveal ? q : null} />
-          </button>
+            <div class="row-between" style={{ gap: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0 }}>
+                <span
+                  class={playingStep === 0 ? 'lcd-inv-tag mono tnum' : 'mono tnum'}
+                  style={
+                    playingStep === 0
+                      ? { fontSize: '10.5px', padding: '1px 5px' }
+                      : {
+                          fontSize: '10.5px',
+                          fontWeight: 800,
+                          border: '1px solid var(--lcd-ink)',
+                          borderRadius: '2px',
+                          padding: '1px 5px',
+                        }
+                  }
+                >
+                  01 {q.first.solfegeLabel}
+                </span>
+                <span class="mono" style={{ fontSize: '11px', fontWeight: 800 }}>
+                  {q.expected === 'higher' ? '↗' : q.expected === 'lower' ? '↘' : '='}
+                </span>
+                <span
+                  class={playingStep === 1 ? 'lcd-inv-tag mono tnum' : 'mono tnum'}
+                  style={
+                    playingStep === 1
+                      ? { fontSize: '10.5px', padding: '1px 5px' }
+                      : {
+                          fontSize: '10.5px',
+                          fontWeight: 800,
+                          border: '1px solid var(--lcd-ink)',
+                          borderRadius: '2px',
+                          padding: '1px 5px',
+                        }
+                  }
+                >
+                  02 {q.second.solfegeLabel}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="lcd-btn"
+                aria-label="重听两音对比"
+                style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
+                onClick={() => {
+                  audioEngine.playMechanicalClick('switch');
+                  playQuestionAudio(q);
+                }}
+              >
+                ♪ 重听
+              </button>
+            </div>
 
-          {/* Right slot: Note 02 */}
+            <IntervalDistanceViz
+              fromMidi={q.first.midi}
+              toMidi={q.second.midi}
+              guessMidi={null}
+              title={vizTitle}
+              subtitle={vizSubtitle}
+            />
+          </div>
+        ) : (
           <div
             style={{
-              flex: '1',
-              border: '1.5px solid var(--lcd-ink)',
-              borderRadius: '3px',
-              padding: '6px 4px',
-              textAlign: 'center',
-              background: playingStep === 1 ? 'var(--lcd-ink)' : 'transparent',
-              color: playingStep === 1 ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
-              textShadow: playingStep === 1 ? 'none' : undefined,
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '6px',
+              padding: '2px 2px',
             }}
           >
-            <div class="mono" style={{ fontSize: '9px', fontWeight: 700, opacity: 0.78 }}>
-              NOTE 02
+            {/* Left slot: Note 01 */}
+            <div
+              style={{
+                flex: '1',
+                minWidth: 0,
+                border: '1.5px solid var(--lcd-ink)',
+                borderRadius: '3px',
+                padding: '6px 3px',
+                textAlign: 'center',
+                background: playingStep === 0 ? 'var(--lcd-ink)' : 'transparent',
+                color: playingStep === 0 ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
+                textShadow: playingStep === 0 ? 'none' : undefined,
+              }}
+            >
+              <div class="mono" style={{ fontSize: '9px', fontWeight: 700, opacity: 0.78 }}>
+                NOTE 01
+              </div>
+              <div class="mono tnum" style={{ fontSize: '15px', fontWeight: 800, marginTop: '2px' }}>
+                {playingStep === 0 ? '♪' : '··'}
+              </div>
             </div>
-            <div class="mono tnum" style={{ fontSize: '15px', fontWeight: 800, marginTop: '2px' }}>
-              {dirReveal ? q.second.name : playingStep === 1 ? '♪' : '··'}
+
+            {/* Center tappable 1-bit sonar */}
+            <button
+              type="button"
+              aria-label="播放两音对比"
+              onClick={() => {
+                audioEngine.playMechanicalClick('switch');
+                playQuestionAudio(q);
+              }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '5px',
+                padding: '2px',
+                flexShrink: 0,
+              }}
+            >
+              <DirectionSonarSvg playingStep={playingStep} isPlaying={playingStep !== null} />
+              <SonarPlayPill isPlaying={playingStep !== null} />
+            </button>
+
+            {/* Right slot: Note 02 */}
+            <div
+              style={{
+                flex: '1',
+                minWidth: 0,
+                border: '1.5px solid var(--lcd-ink)',
+                borderRadius: '3px',
+                padding: '6px 3px',
+                textAlign: 'center',
+                background: playingStep === 1 ? 'var(--lcd-ink)' : 'transparent',
+                color: playingStep === 1 ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
+                textShadow: playingStep === 1 ? 'none' : undefined,
+              }}
+            >
+              <div class="mono" style={{ fontSize: '9px', fontWeight: 700, opacity: 0.78 }}>
+                NOTE 02
+              </div>
+              <div class="mono tnum" style={{ fontSize: '15px', fontWeight: 800, marginTop: '2px' }}>
+                {playingStep === 1 ? '♪' : '··'}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         <div class="lcd-footer">
           {dirReveal ? (
@@ -1000,19 +1192,18 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                 <span class="lcd-inv-tag">
                   {dirReveal.evalResult.correct
                     ? '✓ 正确'
-                    : `✗ ${directionAnswerShortZh(q.expected)}`}
+                    : `✗ 正解 ${directionAnswerShortZh(q.expected)}`}
                 </span>
                 <span
-                  class="mono tnum"
                   style={{
                     fontSize: '11px',
-                    fontWeight: 800,
+                    fontWeight: 700,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {intervalReveal}
+                  {footerTakeaway}
                 </span>
               </div>
               <button
@@ -1046,6 +1237,48 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
   const renderQualityLcd = (q: QualityQuestion) => {
     const expectedMeta = q.choices.find((c) => c.id === q.expected) ?? q.choices[0]!;
     const exactNotes = q.pitches.map((p) => p.name).join(' · ');
+    const rootMidi = q.pitches[0]?.midi ?? q.root.midi;
+
+    let qualVizFromMidi = rootMidi;
+    let qualVizToMidi = q.pitches[1]?.midi ?? rootMidi;
+    let qualVizExtraTargetMidis: number[] = [];
+    let qualVizGuessMidi: number | null = null;
+    let qualVizTitle = expectedMeta.shortLabel;
+    let qualVizSubtitle: string | undefined = undefined;
+
+    if (qualReveal) {
+      const isCorrect = qualReveal.evalResult.correct;
+      if (q.subTrack === 'interval-ear') {
+        const targetTopMidi =
+          q.pitches[1]?.midi ?? rootMidi + (INTERVAL_SEMITONES[q.expected] ?? 0);
+        const guessedSemitones = INTERVAL_SEMITONES[qualReveal.chosen];
+        const chosenMeta = q.choices.find((c) => c.id === qualReveal.chosen);
+        qualVizFromMidi = rootMidi;
+        qualVizToMidi = targetTopMidi;
+        qualVizExtraTargetMidis = [];
+        qualVizGuessMidi =
+          !isCorrect && guessedSemitones !== undefined ? rootMidi + guessedSemitones : null;
+        qualVizTitle = `${expectedMeta.shortLabel} (${q.expected})`;
+        qualVizSubtitle = isCorrect
+          ? '答对了'
+          : `你选 ${chosenMeta?.shortLabel ?? qualReveal.chosen}`;
+      } else {
+        const isExpectedMajor = q.expected === 'major';
+        const guessedMajor = qualReveal.chosen === 'major';
+        qualVizFromMidi = rootMidi;
+        qualVizToMidi = q.pitches[1]?.midi ?? rootMidi + (isExpectedMajor ? 4 : 3);
+        qualVizExtraTargetMidis = q.pitches.slice(2).map((p) => p.midi);
+        qualVizGuessMidi = !isCorrect ? rootMidi + (guessedMajor ? 4 : 3) : null;
+        qualVizTitle = isExpectedMajor ? '大三和弦' : '小三和弦';
+        qualVizSubtitle = isCorrect
+          ? isExpectedMajor
+            ? '三音定色彩 · 明亮'
+            : '三音定色彩 · 柔和'
+          : guessedMajor
+            ? '你选 大三和弦'
+            : '你选 小三和弦';
+      }
+    }
 
     return (
       <Fragment>
@@ -1093,72 +1326,128 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
           </div>
         </div>
 
-        <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '6px',
-          }}
-        >
-          <button
-            type="button"
-            aria-label="播放当前音程或和弦"
-            onClick={() => {
-              audioEngine.playMechanicalClick('switch');
-              playQuestionAudio(q);
+        {qualReveal ? (
+          <div
+            style={{
+              flex: 1,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'flex-start',
+              paddingTop: 'clamp(4px, 1.8dvh, 16px)',
+              gap: '8px',
             }}
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
           >
-            <QualityWaveformSvg
-              styleMode={playbackStyle}
-              playing={playingStep !== null}
-              noteCount={q.pitches.length}
-            />
-          </button>
+            <div class="row-between" style={{ gap: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                <span class="lcd-inv-tag">
+                  {qualReveal.evalResult.correct ? '✓ 正确' : '✗ 错题'}
+                </span>
+                <span
+                  class="mono tnum"
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {exactNotes}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="lcd-btn"
+                aria-label="重听当前音程或和弦"
+                style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px', flexShrink: 0 }}
+                onClick={() => {
+                  audioEngine.playMechanicalClick('switch');
+                  playQuestionAudio(q);
+                }}
+              >
+                ♪ 重听
+              </button>
+            </div>
 
-          {qualReveal ? (
+            <IntervalDistanceViz
+              fromMidi={qualVizFromMidi}
+              toMidi={qualVizToMidi}
+              extraTargetMidis={qualVizExtraTargetMidis}
+              guessMidi={qualVizGuessMidi}
+              title={qualVizTitle}
+              subtitle={qualVizSubtitle}
+            />
+
             <div
               class="lcd-dither-box"
               style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '8px',
-                padding: '4px 8px',
+                padding: '5px 7px',
+                fontSize: '10.5px',
+                fontWeight: 700,
+                lineHeight: 1.35,
               }}
             >
-              <span class="lcd-inv-tag">
-                {qualReveal.evalResult.correct ? '✓' : '✗'} {expectedMeta.shortLabel}
-              </span>
-              <span class="mono tnum" style={{ fontSize: '12px', fontWeight: 800 }}>
-                {exactNotes}
-              </span>
+              {expectedMeta.moodZh}
             </div>
-          ) : (
+          </div>
+        ) : (
+          <div
+            style={{
+              flex: 1,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '6px',
+            }}
+          >
+            <button
+              type="button"
+              aria-label="播放当前音程或和弦"
+              onClick={() => {
+                audioEngine.playMechanicalClick('switch');
+                playQuestionAudio(q);
+              }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '2px',
+              }}
+            >
+              <QualityWaveformSvg
+                styleMode={playbackStyle}
+                isPlaying={playingStep !== null}
+                noteCount={q.pitches.length}
+              />
+              <SonarPlayPill isPlaying={playingStep !== null} />
+            </button>
+
             <div style={{ fontSize: '11px', fontWeight: 700, textAlign: 'center', opacity: 0.85 }}>
               {q.subTrack === 'chord-color'
                 ? '听辨色彩：大三和弦（明亮）或小三和弦（柔和）'
                 : '听辨音程：纯八 / 纯五 / 大三 / 大二度'}
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         <div class="lcd-footer">
           {qualReveal ? (
             <Fragment>
               <span
+                class="mono"
                 style={{
                   fontSize: '10.5px',
+                  fontWeight: 800,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
                 }}
               >
-                {expectedMeta.moodZh}
+                {qualReveal.evalResult.correct ? '✓' : '正解'} {expectedMeta.shortLabel} ·{' '}
+                {playbackStyle === 'block' ? '柱式' : '琶音'}
               </span>
               <button
                 type="button"
@@ -1188,130 +1477,134 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
 
   const renderMelodyLcd = (q: MelodyQuestion) => {
     const startLbl = formatPitchLabel(q.startNote, prefs.displayMode);
+    const enteredCount = melodyCompleted ? q.notes.length : melodyStep;
+
+    const staffNotes: StaffNoteInput[] = q.notes.map((pitch, idx) => {
+      if (melodyCompleted || idx < enteredCount || idx === 0) {
+        const lbl = formatPitchLabel(pitch, prefs.displayMode);
+        return {
+          pitches: [pitch],
+          clef: 'treble',
+          duration: 'quarter',
+          highlight: melodyCompleted || idx < enteredCount ? 'correct' : 'active',
+          label: lbl.secondary ? `${lbl.primary}/${lbl.secondary}` : lbl.primary,
+        };
+      }
+      return {
+        pitches: [],
+        clef: 'treble',
+        isPlaceholder: true,
+        duration: 'quarter',
+        highlight: idx === enteredCount ? 'active' : 'muted',
+      };
+    });
 
     return (
       <Fragment>
-        <div class="row-between" style={{ gap: '6px' }}>
-          <div
-            data-testid="ear-melody-start-badge"
-            class="lcd-inv-tag mono"
-            style={{ fontSize: '10.5px' }}
-          >
-            <span>● 起点</span>
-            <span>
-              {q.startNote.name} ({startLbl.secondary ?? q.startNote.solfege})
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          <div class="row-between" style={{ gap: '6px' }}>
+            <div
+              data-testid="ear-melody-start-badge"
+              class="lcd-inv-tag mono"
+              style={{ fontSize: '10.5px' }}
+            >
+              <span>● 起点</span>
+              <span>
+                {q.startNote.name} ({startLbl.secondary ?? q.startNote.solfege})
+              </span>
+            </div>
+            <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 800 }}>
+              {melodyCompleted
+                ? `CLEAR · ${q.notes.length}/${q.notes.length}`
+                : `STEP ${Math.min(melodyStep + 1, q.notes.length)}/${q.notes.length}`}
             </span>
           </div>
-          <span class="mono tnum" style={{ fontSize: '10.5px', fontWeight: 800 }}>
-            {melodyCompleted
-              ? `CLEAR · ${q.notes.length}/${q.notes.length}`
-              : `STEP ${Math.min(melodyStep + 1, q.notes.length)}/${q.notes.length}`}
-          </span>
-        </div>
 
-        {/* Circular 1-bit note slots — never remounted so .ear-shake plays smoothly */}
-        <div
-          data-testid="ear-melody-dots"
-          class={isShaking ? 'ear-shake' : undefined}
-          style={{
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            gap: melodyCompleted ? '10px' : '16px',
-            padding: melodyCompleted ? '2px 0' : '10px 0',
-            flex: melodyCompleted ? undefined : 1,
-          }}
-        >
-          {q.notes.map((pitch, idx) => {
-            const done = idx < melodyStep || melodyCompleted;
-            const isCurrent = !melodyCompleted && idx === melodyStep;
-            const isSounding = playingStep === idx;
-            const lbl = formatPitchLabel(pitch, prefs.displayMode);
-            const size = melodyCompleted ? 26 : 38;
+          {/* Compact 1-bit progress dots — constant size so zero layout jump & .ear-shake plays smoothly */}
+          <div
+            data-testid="ear-melody-dots"
+            class={isShaking ? 'ear-shake' : undefined}
+            style={{
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'center',
+              gap: '12px',
+              padding: '1px 0',
+            }}
+          >
+            {q.notes.map((pitch, idx) => {
+              const done = idx < melodyStep || melodyCompleted;
+              const isCurrent = !melodyCompleted && idx === melodyStep;
+              const isSounding = playingStep === idx;
 
-            return (
-              <div
-                key={`${q.id}-dot-${idx}`}
-                data-testid={`ear-melody-dot-${idx}`}
-                data-status={done ? 'done' : isCurrent ? 'current' : 'pending'}
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  gap: '3px',
-                }}
-              >
+              return (
                 <div
-                  class="mono tnum"
+                  key={`${q.id}-dot-${idx}`}
+                  data-testid={`ear-melody-dot-${idx}`}
+                  data-status={done ? 'done' : isCurrent ? 'current' : 'pending'}
                   style={{
-                    width: `${size}px`,
-                    height: `${size}px`,
-                    borderRadius: '50%',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    fontWeight: 800,
-                    fontSize: melodyCompleted ? '11px' : '13px',
-                    border: `${isCurrent || isSounding ? '2px' : '1.5px'} ${
-                      done || isCurrent || isSounding ? 'solid' : 'dashed'
-                    } var(--lcd-ink)`,
-                    background: done || isSounding ? 'var(--lcd-ink)' : 'transparent',
-                    color: done || isSounding ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
-                    textShadow: done || isSounding ? 'none' : undefined,
-                    transform: isSounding ? 'scale(1.1)' : 'scale(1)',
-                    transition: 'transform 0.1s',
                   }}
                 >
-                  {done ? pitch.label : idx === 0 ? pitch.label : idx + 1}
+                  <div
+                    class="mono tnum"
+                    style={{
+                      width: '26px',
+                      height: '26px',
+                      borderRadius: '50%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontWeight: 800,
+                      fontSize: '11px',
+                      border: `${isCurrent || isSounding ? '2px' : '1.5px'} ${
+                        done || isCurrent || isSounding ? 'solid' : 'dashed'
+                      } var(--lcd-ink)`,
+                      background: done || isSounding ? 'var(--lcd-ink)' : 'transparent',
+                      color: done || isSounding ? 'var(--lcd-bg)' : 'var(--lcd-ink)',
+                      textShadow: done || isSounding ? 'none' : undefined,
+                      transform: isSounding ? 'scale(1.1)' : 'scale(1)',
+                      transition: 'transform 0.1s',
+                    }}
+                  >
+                    {done ? pitch.label : idx === 0 ? pitch.label : idx + 1}
+                  </div>
                 </div>
-                {!melodyCompleted && (
-                  <span class="mono" style={{ fontSize: '9.5px', fontWeight: 700, opacity: 0.85 }}>
-                    {done
-                      ? (lbl.secondary ?? pitch.solfege)
-                      : isCurrent
-                        ? idx === 0
-                          ? '▲ 起点'
-                          : `▲ 第${idx + 1}音`
-                        : `第${idx + 1}音`}
-                  </span>
-                )}
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
 
-        {/* Reveal treble staff inside LCD upon completing melody */}
-        {melodyCompleted && (
-          <div
-            data-testid="ear-melody-staff"
-            style={{
-              border: '1.5px solid var(--lcd-ink)',
-              borderRadius: '3px',
-              padding: '2px 4px',
-              background: 'rgba(24, 26, 23, 0.04)',
-            }}
-          >
-            <div style={{ maxHeight: '88px', overflow: 'hidden' }}>
-              <StaffView
-                mode="treble"
-                showAnchorGuides={prefs.hintLevel !== 'bare'}
-                ariaLabel="模弹旋律五线谱"
-                notes={q.notes.map((pitch) => {
-                  const lbl = formatPitchLabel(pitch, prefs.displayMode);
-                  return {
-                    pitches: [pitch],
-                    clef: 'treble',
-                    duration: 'quarter',
-                    highlight: 'correct',
-                    label: lbl.secondary ? `${lbl.primary}/${lbl.secondary}` : lbl.primary,
-                  };
-                })}
-              />
-            </div>
-          </div>
-        )}
+        {/* Persistent treble staff frame from step 0 through completion (zero spoilers, zero layout jump) */}
+        <div
+          data-testid="ear-melody-staff"
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            border: '1.5px solid var(--lcd-ink)',
+            borderRadius: '3px',
+            padding: '2px 4px',
+            background: 'rgba(24, 26, 23, 0.04)',
+            overflow: 'hidden',
+          }}
+        >
+          <StaffView
+            mode="treble"
+            width={286}
+            height={146}
+            maxHeight={148}
+            showAnchorGuides={true}
+            ariaLabel="模弹旋律五线谱"
+            notes={staffNotes}
+          />
+        </div>
 
-        <div class="lcd-footer">
+        <div class="lcd-footer" style={{ minHeight: '32px' }}>
           {melodyCompleted ? (
             <Fragment>
               <span class="mono" style={{ fontSize: '11px', fontWeight: 800 }}>
@@ -1338,7 +1631,7 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
               >
                 {melodyFeedback
                   ? melodyFeedback.text
-                  : '在下方 C4–G4 琴键逐音弹出 · 橙点为起点'}
+                  : '题目 C4–G4 · 橙点为起点，按下方琴键逐音弹出'}
               </span>
             </Fragment>
           )}
@@ -1544,7 +1837,6 @@ export function EarTrainingPage(props: EarTrainingPageProps) {
                   disabled={qualReveal !== null || session.finished}
                   class={`pk-hw-switch ${stateCls}`}
                   style={{
-                    minHeight: isChordTrack ? '92px' : '64px',
                     opacity:
                       session.finished || (qualReveal !== null && !isExpected && !isChosen)
                         ? 0.45

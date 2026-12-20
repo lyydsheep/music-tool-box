@@ -21,6 +21,7 @@ import { triggerHaptic } from '../../adapters/haptics';
 import { UserPreferences } from '../../adapters/preferences';
 import { CircleOfFifthsView } from '../components/CircleOfFifthsView';
 import { BraunControlStrip, LowerHardwareDeck } from '../components/HandheldShell';
+import { RegisterMiniMap } from '../components/LcdWidgets';
 import { PianoKeyboard } from '../components/PianoKeyboard';
 import { StaffView } from '../components/StaffView';
 
@@ -38,6 +39,12 @@ interface RecordedNote {
   midi: number;
   deltaMs: number;
   durationMs: number;
+}
+
+interface LiveStaffEntry {
+  midis: number[];
+  clef: 'treble' | 'bass';
+  timestampMs: number;
 }
 
 const SUB_TOOLS: readonly { id: SubToolId; label: string }[] = [
@@ -67,6 +74,47 @@ const SYMBOL_SHORT_CATS: ReadonlyArray<{ id: 'all' | SymbolCategory; label: stri
 ];
 
 const PIANO_MODES: readonly PianoViewMode[] = ['c3', 'c4', 'dual'];
+
+const PROG_SHORT_LABELS: Readonly<Record<string, string>> = {
+  'pop-1564': '万能 1-5-6-4',
+  'pop-1645': '抒情 1-6-4-5',
+  'pop-4536': '黄金 4-5-3-6',
+  'pop-6415': '燃曲 6-4-1-5',
+};
+
+function resolveMiniPianoClef(mode: PianoViewMode, midi: number): 'treble' | 'bass' {
+  if (mode === 'c3') return 'bass';
+  if (mode === 'dual') return midi < 60 ? 'bass' : 'treble';
+  return 'treble';
+}
+
+function isMidiSafeForStaffMode(mode: 'treble' | 'bass' | 'grand', midi: number): boolean {
+  if (mode === 'bass') return midi <= 64;
+  if (mode === 'treble') return midi >= 55;
+  return true;
+}
+
+function getChordIntervalRecipe(quality: 'major' | 'minor' | 'diminished'): {
+  qualityZh: string;
+  formulaZh: string;
+} {
+  if (quality === 'minor') {
+    return {
+      qualityZh: '小三和弦',
+      formulaZh: '根音+小三(3半音)+纯五(7半音)',
+    };
+  }
+  if (quality === 'diminished') {
+    return {
+      qualityZh: '减三和弦',
+      formulaZh: '根音+小三(3半音)+减五(6半音)',
+    };
+  }
+  return {
+    qualityZh: '大三和弦',
+    formulaZh: '根音+大三(4半音)+纯五(7半音)',
+  };
+}
 
 function computeChordKeyboardStartMidi(midis: readonly number[]): number {
   if (midis.length === 0) return 60;
@@ -122,6 +170,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isReplaying, setIsReplaying] = useState<boolean>(false);
   const [recorded, setRecorded] = useState<RecordedNote[]>([]);
+  const [recentPianoEntries, setRecentPianoEntries] = useState<LiveStaffEntry[]>([]);
   const [replayMidis, setReplayMidis] = useState<number[]>([]);
   const [lastPianoLabel, setLastPianoLabel] = useState<string>('待机 · 轻触琴键');
 
@@ -169,6 +218,13 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
     stopChordPlayback();
     stopSymbolPlayback();
     stopPianoReplay();
+    if (isRecordingRef.current) {
+      setLastPianoLabel('录音已停止');
+    }
+    isRecordingRef.current = false;
+    setIsRecording(false);
+    activePressRef.current.clear();
+    recordOriginMsRef.current = null;
   }, [stopScalePlayback, stopChordPlayback, stopSymbolPlayback, stopPianoReplay]);
 
   useEffect(() => {
@@ -218,6 +274,46 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
   const chordKeybedPreferFlat = activeProgChord
     ? getChordPitches(activeProgChord, 0).some((p) => p.accidental < 0) || activeProgChord.id === 'F'
     : chordPreferFlat;
+  const chordRecipe = getChordIntervalRecipe(activeChordDisplay.quality);
+  const activeChordRootNotesLabel = activeChordDisplay.inversions[0]
+    .map((p) => p.label)
+    .join(' · ');
+
+  const pianoStaffMode =
+    pianoViewMode === 'c3' ? 'bass' : pianoViewMode === 'dual' ? 'grand' : 'treble';
+  const staffEchoEntries = recentPianoEntries
+    .map((entry) => ({
+      ...entry,
+      midis: entry.midis.filter((m) => isMidiSafeForStaffMode(pianoStaffMode, m)),
+    }))
+    .filter((entry) => entry.midis.length > 0)
+    .slice(-5);
+  const staffEchoMidis = staffEchoEntries.flatMap((entry) => entry.midis);
+  const latestStaffEntryMidis =
+    staffEchoEntries.length > 0 ? staffEchoEntries[staffEchoEntries.length - 1]!.midis : [];
+  const pianoStaffNotes = staffEchoEntries.map((entry, idx) => {
+    const pitches = entry.midis.map((midi) => pitchFromMidi(midi));
+    const isLatest = idx === staffEchoEntries.length - 1;
+    const noteClef: 'treble' | 'bass' =
+      pianoStaffMode === 'bass'
+        ? 'bass'
+        : pianoStaffMode === 'grand'
+          ? entry.clef
+          : 'treble';
+    const noteLabel =
+      pitches.length === 1
+        ? pitches[0]!.name
+        : pitches.length <= 3
+          ? pitches.map((p) => p.label).join('·')
+          : `${pitches[0]!.label}+${pitches.length - 1}`;
+    return {
+      pitches,
+      clef: noteClef,
+      duration: 'quarter' as const,
+      highlight: (isLatest ? 'active' : 'default') as 'active' | 'default',
+      label: noteLabel,
+    };
+  });
 
   const visibleSymbols =
     symbolCat === 'all'
@@ -428,6 +524,30 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
   };
 
   // --- Handlers: Mini Piano & Recorder ---
+  const appendLiveStaffNote = (midi: number, viewMode: PianoViewMode = pianoViewMode) => {
+    const now = performance.now();
+    const targetClef = resolveMiniPianoClef(viewMode, midi);
+    setRecentPianoEntries((prev) => {
+      const last = prev[prev.length - 1];
+      if (
+        last &&
+        last.clef === targetClef &&
+        now - last.timestampMs <= 85 &&
+        !last.midis.includes(midi) &&
+        last.midis.length < 4
+      ) {
+        const mergedMidis = [...last.midis, midi].sort((a, b) => a - b);
+        return [...prev.slice(0, -1), { ...last, midis: mergedMidis }];
+      }
+      return [...prev.slice(-4), { midis: [midi], clef: targetClef, timestampMs: now }];
+    });
+  };
+
+  const handleChangePianoViewMode = (nextMode: PianoViewMode) => {
+    setPianoViewMode(nextMode);
+    setRecentPianoEntries([]);
+  };
+
   const handleToggleRecord = () => {
     stopPianoReplay();
     audioEngine.unlock();
@@ -439,6 +559,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
       setLastPianoLabel(`录音完成 · ${recorded.length} 音`);
     } else {
       setRecorded([]);
+      setRecentPianoEntries([]);
       recordOriginMsRef.current = null;
       nextNoteIndexRef.current = 0;
       activePressRef.current.clear();
@@ -454,6 +575,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
     audioEngine.playNote(midi, { durationSec: 0.85, velocity: 0.8, mechanicalClick: true });
     setLastPianoLabel(`${key.pitch.name} (${key.pitch.solfegeLabel})`);
     setLastLiveNote(key.pitch.name);
+    appendLiveStaffNote(midi);
 
     if (isRecordingRef.current) {
       const now = performance.now();
@@ -490,6 +612,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
     }
     audioEngine.unlock();
     triggerHaptic('tap');
+    setRecentPianoEntries([]);
     setIsReplaying(true);
 
     let maxEndMs = 300;
@@ -500,6 +623,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
       const onId = window.setTimeout(() => {
         const p = pitchFromMidi(note.midi);
         setLastPianoLabel(`▶ 回放 ${p.name} (${p.solfegeLabel})`);
+        appendLiveStaffNote(note.midi);
         setReplayMidis((prev) => (prev.includes(note.midi) ? prev : [...prev, note.midi]));
         audioEngine.playNote(note.midi, {
           durationSec: Math.max(0.25, note.durationMs / 1000),
@@ -530,6 +654,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
     nextNoteIndexRef.current = 0;
     activePressRef.current.clear();
     setRecorded([]);
+    setRecentPianoEntries([]);
     setLastPianoLabel('磁带已清空');
   };
 
@@ -602,11 +727,11 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
     rockerLabel = '八度 − / +';
     onRockerMinus = () => {
       const idx = PIANO_MODES.indexOf(pianoViewMode);
-      setPianoViewMode(PIANO_MODES[(idx - 1 + PIANO_MODES.length) % PIANO_MODES.length]!);
+      handleChangePianoViewMode(PIANO_MODES[(idx - 1 + PIANO_MODES.length) % PIANO_MODES.length]!);
     };
     onRockerPlus = () => {
       const idx = PIANO_MODES.indexOf(pianoViewMode);
-      setPianoViewMode(PIANO_MODES[(idx + 1) % PIANO_MODES.length]!);
+      handleChangePianoViewMode(PIANO_MODES[(idx + 1) % PIANO_MODES.length]!);
     };
     actionLabel = isRecording ? '停止录音' : '录音';
     actionTestId = 'mini-rec-btn';
@@ -703,7 +828,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
         <div class="pk-lcd">
           {props.shutterTick ? <div key={props.shutterTick} class="pk-lcd-shutter" /> : null}
 
-          <div class="lcd-statusbar" style={{ paddingBottom: '6px' }}>
+          <div class="lcd-statusbar" style={{ paddingBottom: '6px', flexShrink: 0 }}>
             <div
               role="tablist"
               aria-label="乐理与工具箱模块切换"
@@ -948,12 +1073,12 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
 
           {/* 3. 和弦 (Chords & 4-Progression Strip) */}
           {subTool === 'chords' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', flex: 1 }}>
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(9, minmax(0, 1fr))',
-                  gap: '3px',
+                  gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
+                  gap: '4px',
                 }}
               >
                 {BEGINNER_CHORDS.map((c, idx) => (
@@ -962,7 +1087,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                     type="button"
                     data-testid={`chord-chip-${c.id}`}
                     class={`lcd-btn mono${idx === chordIdx && playingProgIdx === null ? ' active' : ''}`}
-                    style={{ minHeight: '23px', padding: '1px 2px', fontSize: '10.5px' }}
+                    style={{ minHeight: '28px', padding: '2px 4px', fontSize: '11px' }}
                     onClick={() => handleSelectChord(idx)}
                   >
                     {c.symbol}
@@ -978,7 +1103,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                       type="button"
                       data-testid={`chord-inv-${inv}`}
                       class={`lcd-btn${inversion === inv ? ' active' : ''}`}
-                      style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
+                      style={{ minHeight: '24px', padding: '1px 6px', fontSize: '10.5px' }}
                       onClick={() => handleSelectInversion(inv)}
                     >
                       {INVERSION_SHORT_LABELS[inv]}
@@ -990,7 +1115,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                     type="button"
                     data-testid="chord-play-block"
                     class="lcd-btn"
-                    style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
+                    style={{ minHeight: '24px', padding: '1px 6px', fontSize: '10.5px' }}
                     onClick={() => playCurrentChord(0)}
                   >
                     齐奏
@@ -999,7 +1124,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                     type="button"
                     data-testid="chord-play-arp"
                     class="lcd-btn"
-                    style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10.5px' }}
+                    style={{ minHeight: '24px', padding: '1px 6px', fontSize: '10.5px' }}
                     onClick={() => playCurrentChord(125)}
                   >
                     琶音
@@ -1010,7 +1135,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: '118px minmax(0, 1fr)',
+                  gridTemplateColumns: 'minmax(122px, 41%) minmax(0, 1fr)',
                   gap: '6px',
                   alignItems: 'center',
                 }}
@@ -1025,7 +1150,8 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                 >
                   <StaffView
                     mode="treble"
-                    width={190}
+                    width={210}
+                    maxHeight={106}
                     notes={[
                       {
                         pitches: activeChordPitchesDisplay,
@@ -1044,10 +1170,12 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                     display: 'grid',
                     gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
                     gap: '4px',
+                    minWidth: 0,
                   }}
                 >
                   {POP_PROGRESSIONS.map((prog, idx) => {
                     const active = playingProgIdx === idx;
+                    const compactTitle = PROG_SHORT_LABELS[prog.id] ?? prog.nameZh;
                     return (
                       <button
                         key={prog.id}
@@ -1057,24 +1185,45 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                         style={{
                           flexDirection: 'column',
                           alignItems: 'flex-start',
-                          minHeight: '42px',
+                          justifyContent: 'center',
+                          width: '100%',
+                          minWidth: 0,
+                          minHeight: '44px',
                           padding: '3px 5px',
                           gap: '2px',
                           lineHeight: 1.2,
+                          overflow: 'hidden',
                         }}
                         onClick={() => handlePlayProgression(idx)}
                       >
-                        <div class="row-between" style={{ width: '100%', gap: '2px' }}>
-                          <span class="mono" style={{ fontSize: '9.5px', fontWeight: 800 }}>
-                            {active ? '■' : '▶'} {prog.numerals.replace(/\s+/g, '')}
-                          </span>
-                        </div>
+                        <span
+                          class="tnum"
+                          style={{
+                            display: 'block',
+                            width: '100%',
+                            minWidth: 0,
+                            fontSize: '9.5px',
+                            fontWeight: 800,
+                            textAlign: 'left',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {active ? '■' : '▶'} {compactTitle}
+                        </span>
                         <span
                           class="mono"
                           style={{
-                            fontSize: '9.5px',
+                            display: 'block',
+                            width: '100%',
+                            minWidth: 0,
+                            fontSize: '9px',
                             opacity: active ? 0.92 : 0.78,
+                            textAlign: 'left',
                             whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
                           }}
                         >
                           {prog.chordIds.join('-')}
@@ -1083,6 +1232,39 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                     );
                   })}
                 </div>
+              </div>
+
+              {/* 1-line 1-bit Interval Structure Strip */}
+              <div
+                class="lcd-widget-box"
+                data-testid="chord-interval-strip"
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  padding: '4px 6px',
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: '9.5px',
+                    fontWeight: 800,
+                    lineHeight: 1.25,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    minWidth: 0,
+                  }}
+                >
+                  {chordRecipe.qualityZh} · {chordRecipe.formulaZh}
+                </span>
+                <span
+                  class="lcd-inv-tag mono"
+                  style={{ padding: '1px 5px', fontSize: '9.5px', flexShrink: 0 }}
+                >
+                  {activeChordRootNotesLabel}
+                </span>
               </div>
 
               <div class="lcd-footer">
@@ -1105,8 +1287,16 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
 
           {/* 4. 记号 (Musical Symbols Lookup) */}
           {subTool === 'symbols' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
-              <div class="row-between" style={{ gap: '4px' }}>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                flex: '1 1 0px',
+                minHeight: 0,
+              }}
+            >
+              <div class="row-between" style={{ gap: '4px', flexShrink: 0 }}>
                 <div style={{ display: 'flex', gap: '3px' }}>
                   {SYMBOL_SHORT_CATS.map((cat) => (
                     <button
@@ -1134,7 +1324,8 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '3px',
-                  maxHeight: '164px',
+                  flex: '1 1 0px',
+                  minHeight: 0,
                   overflowY: 'auto',
                   paddingRight: '2px',
                 }}
@@ -1145,12 +1336,24 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                   return (
                     <div
                       key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`试听 ${item.nameZh}：${item.demoHint}`}
+                      onClick={() => handlePlaySymbol(item, idx)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handlePlaySymbol(item, idx);
+                        }
+                      }}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: '6px',
                         padding: '4px 6px',
+                        flexShrink: 0,
+                        cursor: 'pointer',
                         borderRadius: '3px',
                         border: isPlaying || isSelected
                           ? '1.5px solid var(--lcd-ink)'
@@ -1206,7 +1409,10 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                           background: isPlaying ? 'var(--lcd-bg)' : 'transparent',
                           color: isPlaying ? 'var(--lcd-ink)' : 'var(--lcd-ink)',
                         }}
-                        onClick={() => handlePlaySymbol(item, idx)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePlaySymbol(item, idx);
+                        }}
                       >
                         {isPlaying ? '播放中' : '试听'}
                       </button>
@@ -1215,9 +1421,11 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                 })}
               </div>
 
-              <div class="lcd-footer">
-                <span style={{ fontSize: '10px' }}>橙键可听强弱/奏法对比</span>
-                <span class="mono">{playingSymbolId ? `PLAY: ${playingSymbolId}` : 'READY'}</span>
+              <div class="lcd-footer" style={{ flexShrink: 0 }}>
+                <span style={{ fontSize: '10px' }}>↓ 共 {visibleSymbols.length} 项，上下滑动 · 点击试听</span>
+                <span style={{ fontSize: '10px', flexShrink: 0 }}>
+                  {playingSymbolId ? '播放中' : '就绪'}
+                </span>
               </div>
             </div>
           )}
@@ -1232,83 +1440,128 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
             />
           )}
 
-          {/* 6. 自由小琴 (1-Bit Tape-Recorder Mini Piano) */}
+          {/* 6. 自由小琴 (1-Bit Tape-Recorder Mini Piano + Live Staff Echo) */}
           {subTool === 'piano' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
-              <div class="row-between">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1 }}>
+              <div class="row-between" style={{ gap: '6px' }}>
                 <span
                   class="lcd-inv-tag mono"
                   style={
                     isRecording
-                      ? { letterSpacing: '0.06em' }
-                      : { background: 'transparent', color: 'var(--lcd-ink)', border: '1.5px solid var(--lcd-ink)' }
+                      ? { letterSpacing: '0.06em', padding: '1px 5px', fontSize: '10px' }
+                      : {
+                          background: 'transparent',
+                          color: 'var(--lcd-ink)',
+                          border: '1.5px solid var(--lcd-ink)',
+                          padding: '1px 5px',
+                          fontSize: '10px',
+                        }
                   }
                 >
-                  {isRecording ? '● REC TAPE' : isReplaying ? '▶ REPLAY' : '■ TAPE DECK'}
+                  {isRecording ? '● 录音中' : isReplaying ? '▶ 回放中' : '■ 录音带'}
                 </span>
-                <span class="mono tnum" data-testid="mini-rec-count" style={{ fontSize: '11px', fontWeight: 800 }}>
+                <span
+                  class="mono"
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    flex: 1,
+                    minWidth: 0,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    textAlign: 'center',
+                  }}
+                >
+                  {lastPianoLabel}
+                </span>
+                <span
+                  class="mono tnum"
+                  data-testid="mini-rec-count"
+                  style={{ fontSize: '10.5px', fontWeight: 800, flexShrink: 0 }}
+                >
                   已录 {recorded.length} 音
                 </span>
               </div>
 
               <div
-                class="lcd-dither-box"
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '6px',
-                  padding: '8px 10px',
-                }}
+                class="lcd-widget-box"
+                data-testid="mini-piano-staff"
+                style={{ padding: '3px 5px', gap: '2px' }}
               >
-                <div class="row-between">
-                  <span class="mono" style={{ fontSize: '13px', fontWeight: 800 }}>
-                    {lastPianoLabel}
+                <div class="lcd-widget-head">
+                  <span
+                    style={{
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {staffEchoMidis.length === 0 ? '弹下方琴键，上方实时记谱' : '实时记谱'}
                   </span>
-                  <span class="mono tnum" style={{ fontSize: '10px', fontWeight: 700 }}>
-                    {pianoViewMode === 'dual' ? 'C3-C5' : pianoViewMode === 'c3' ? 'C3-C4' : 'C4-C5'}
+                  <span
+                    class="tnum"
+                    style={{
+                      color: 'var(--lcd-mid)',
+                      flexShrink: 0,
+                      maxWidth: '62%',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {staffEchoEntries.length > 0
+                      ? staffEchoEntries
+                          .map((entry) =>
+                            entry.midis.map((m) => pitchFromMidi(m).name).join('+'),
+                          )
+                          .join(' · ')
+                      : pianoViewMode === 'dual'
+                        ? 'C3-C5'
+                        : pianoViewMode === 'c3'
+                          ? 'C3-C4'
+                          : 'C4-C5'}
                   </span>
                 </div>
-                <div
-                  class="mono"
-                  style={{
-                    fontSize: '10.5px',
-                    fontWeight: 700,
-                    background: 'var(--lcd-bg)',
-                    border: '1px solid var(--lcd-ink)',
-                    borderRadius: '2px',
-                    padding: '4px 6px',
-                    minHeight: '24px',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {recorded.length > 0
-                    ? recorded
-                        .slice(-10)
-                        .map((n) => pitchFromMidi(n.midi).name)
-                        .join(' · ')
-                    : 'TAP KEYS BELOW · 按下方橙键开始录音'}
-                </div>
+                <StaffView
+                  mode={pianoStaffMode}
+                  width={300}
+                  height={pianoViewMode === 'dual' ? 228 : undefined}
+                  maxHeight={pianoViewMode === 'dual' ? 148 : 138}
+                  showAnchorGuides={true}
+                  notes={pianoStaffNotes}
+                  ariaLabel="自由小琴实时五线谱"
+                />
               </div>
 
-              <div class="row-between" style={{ gap: '6px', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', gap: '4px' }} role="group" aria-label="切换键盘音区">
+              {pianoViewMode !== 'dual' && (
+                <RegisterMiniMap
+                  rangeStartMidi={pianoViewMode === 'c3' ? 48 : 60}
+                  rangeEndMidi={pianoViewMode === 'c3' ? 60 : 72}
+                  activeMidis={
+                    replayMidis.length > 0 ? replayMidis : latestStaffEntryMidis
+                  }
+                  label="88键音域定位"
+                />
+              )}
+
+              <div class="row-between" style={{ gap: '4px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '3px' }} role="group" aria-label="切换键盘音区">
                   {(
                     [
-                      { id: 'c3', label: 'C3' },
-                      { id: 'c4', label: 'C4' },
+                      { id: 'c3', label: '低音 C3' },
+                      { id: 'c4', label: '中音 C4' },
                       { id: 'dual', label: '双排' },
                     ] as const
                   ).map((m) => (
                     <button
                       key={m.id}
                       type="button"
-                      class={`lcd-btn mono${pianoViewMode === m.id ? ' active' : ''}`}
-                      style={{ minHeight: '26px', padding: '2px 9px', fontSize: '11px' }}
+                      class={`lcd-btn${pianoViewMode === m.id ? ' active' : ''}`}
+                      style={{ minHeight: '24px', padding: '1px 6px', fontSize: '10.5px' }}
                       onClick={() => {
                         audioEngine.playMechanicalClick('switch');
-                        setPianoViewMode(m.id);
+                        handleChangePianoViewMode(m.id);
                       }}
                     >
                       {m.label}
@@ -1324,8 +1577,8 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                     disabled={recorded.length === 0}
                     style={
                       recorded.length === 0
-                        ? { opacity: 0.4, cursor: 'not-allowed', minHeight: '26px', padding: '2px 9px' }
-                        : { minHeight: '26px', padding: '2px 9px' }
+                        ? { opacity: 0.4, cursor: 'not-allowed', minHeight: '24px', padding: '1px 7px', fontSize: '10.5px' }
+                        : { minHeight: '24px', padding: '1px 7px', fontSize: '10.5px' }
                     }
                     onClick={handlePianoReplay}
                   >
@@ -1334,11 +1587,11 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                   <button
                     type="button"
                     class="lcd-btn"
-                    disabled={recorded.length === 0 && !isRecording}
+                    disabled={recorded.length === 0 && recentPianoEntries.length === 0 && !isRecording}
                     style={
-                      recorded.length === 0 && !isRecording
-                        ? { opacity: 0.4, cursor: 'not-allowed', minHeight: '26px', padding: '2px 9px' }
-                        : { minHeight: '26px', padding: '2px 9px' }
+                      recorded.length === 0 && recentPianoEntries.length === 0 && !isRecording
+                        ? { opacity: 0.4, cursor: 'not-allowed', minHeight: '24px', padding: '1px 7px', fontSize: '10.5px' }
+                        : { minHeight: '24px', padding: '1px 7px', fontSize: '10.5px' }
                     }
                     onClick={handlePianoClear}
                   >
@@ -1347,9 +1600,9 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
                 </div>
               </div>
 
-              <div class="lcd-footer">
+              <div class="lcd-footer" style={{ paddingTop: '4px', fontSize: '10px' }}>
                 <span>支持多指和弦与滑奏</span>
-                <span class="mono">ORANGE BTN = REC</span>
+                <span>橙键录音</span>
               </div>
             </div>
           )}
@@ -1359,6 +1612,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
       {/* Zone 3: Braun ET66 Tactile Function Strip */}
       <BraunControlStrip
         combo={stripCombo}
+        hideCombo={true}
         rockerLabel={rockerLabel}
         onRockerMinus={onRockerMinus}
         onRockerPlus={onRockerPlus}
@@ -1370,7 +1624,7 @@ export function TheoryToolboxPage(props: TheoryToolboxPageProps) {
       />
 
       {/* Zone 4: Always-Live Mechanical Piano Keybed */}
-      <LowerHardwareDeck leftLabel="MOD-A · MECHANICAL KEYBED C4-C5" rightLabel={deckRightLabel}>
+      <LowerHardwareDeck leftLabel="MOD-A · MECHANICAL KEYBED" rightLabel={deckRightLabel}>
         <PianoKeyboard
           mode={kbMode}
           startMidi={kbStartMidi}

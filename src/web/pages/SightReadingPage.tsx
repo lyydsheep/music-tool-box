@@ -25,6 +25,7 @@ import {
   Letter,
   Pitch,
   formatPitchLabel,
+  isBlackKeyMidi,
   makePitch,
 } from '../../core/music/pitch';
 import { StaffNoteInput } from '../../core/engraving/staffLayout';
@@ -32,6 +33,7 @@ import { audioEngine } from '../../adapters/audio';
 import { triggerHaptic } from '../../adapters/haptics';
 import { UserPreferences } from '../../adapters/preferences';
 import { BraunControlStrip, LowerHardwareDeck } from '../components/HandheldShell';
+import { BlackGroupDiagram, RegisterMiniMap } from '../components/LcdWidgets';
 import { StaffView } from '../components/StaffView';
 import { PianoKeyboard } from '../components/PianoKeyboard';
 
@@ -44,6 +46,23 @@ export interface SightReadingPageProps {
 
 const DEFAULT_STAGE_ID: SightStageId = 'L2';
 const SPRINT_DURATION_SEC = 60;
+
+const SINGLE_NOTE_LOOKAHEAD_STAGES: ReadonlySet<SightStageId> = new Set([
+  'L2',
+  'L3',
+  'L4',
+  'L5',
+]);
+
+const REGISTER_MAP_STAGES: ReadonlySet<SightStageId> = new Set([
+  'L2',
+  'L3',
+  'L4',
+  'L5',
+  'L7',
+  'PHR',
+  'CHD',
+]);
 
 const STAGE_SHORT_TITLE: Record<SightStageId, string> = {
   L0: '琴键热身',
@@ -103,6 +122,29 @@ function createInitialSession(
   });
 }
 
+function createLookaheadQueue(
+  stageId: SightStageId,
+  seedMistakeKey?: string,
+): SightQuestion[] {
+  if (!SINGLE_NOTE_LOOKAHEAD_STAGES.has(stageId)) return [];
+  const q1 = generateSightQuestion(stageId, seedMistakeKey);
+  const q2 = generateSightQuestion(stageId, q1.mistakeKey);
+  return [q1, q2];
+}
+
+function computeKeyboardEndMidi(startMidi: number, whiteKeyCount: number): number {
+  let whites = 0;
+  let midi = startMidi;
+  while (midi <= 108) {
+    if (!isBlackKeyMidi(midi)) {
+      whites += 1;
+      if (whites >= whiteKeyCount) return midi;
+    }
+    midi += 1;
+  }
+  return Math.min(108, startMidi + 12);
+}
+
 export function SightReadingPage(props: SightReadingPageProps) {
   const [mode, setMode] = useState<SessionMode>('10-quiz');
   const [activeStageId, setActiveStageId] = useState<SightStageId>(DEFAULT_STAGE_ID);
@@ -116,12 +158,18 @@ export function SightReadingPage(props: SightReadingPageProps) {
   const [collectedMidis, setCollectedMidis] = useState<number[]>([]);
   const [showIntAnchor, setShowIntAnchor] = useState<boolean>(true);
   const [peekLabels, setPeekLabels] = useState<boolean>(false);
+  const [lookaheadEnabled, setLookaheadEnabled] = useState<boolean>(false);
+  const [lookaheadQueue, setLookaheadQueue] = useState<SightQuestion[]>(() =>
+    createLookaheadQueue(DEFAULT_STAGE_ID, session.currentQuestion.mistakeKey),
+  );
   const [comboSweep, setComboSweep] = useState<boolean>(false);
   const [hintDotMidis, setHintDotMidis] = useState<number[]>([]);
   const [flashCorrect, setFlashCorrect] = useState<{ text: string; midis: number[] } | null>(null);
 
   // Refs prevent stale closures when multi-touch fires several onPress events within one frame.
   const sessionRef = useRef<SessionState<SightQuestion>>(session);
+  const lookaheadEnabledRef = useRef<boolean>(lookaheadEnabled);
+  const lookaheadQueueRef = useRef<SightQuestion[]>(lookaheadQueue);
   const phraseCursorRef = useRef<number>(0);
   const collectedMidisRef = useRef<number[]>([]);
   const hadWrongInQuestionRef = useRef<boolean>(false);
@@ -131,6 +179,8 @@ export function SightReadingPage(props: SightReadingPageProps) {
   const hintDotTimerRef = useRef<number | null>(null);
 
   sessionRef.current = session;
+  lookaheadEnabledRef.current = lookaheadEnabled;
+  lookaheadQueueRef.current = lookaheadQueue;
 
   const clearFlashTimer = () => {
     if (flashTimerRef.current !== null) {
@@ -273,6 +323,10 @@ export function SightReadingPage(props: SightReadingPageProps) {
       setSprintRemainingSec(SPRINT_DURATION_SEC);
     }
 
+    const nextQueue = createLookaheadQueue(stageId, nextSession.currentQuestion.mistakeKey);
+    lookaheadQueueRef.current = nextQueue;
+    setLookaheadQueue(nextQueue);
+
     setActiveStageId(stageId);
     setSession(nextSession);
     sessionRef.current = nextSession;
@@ -315,6 +369,18 @@ export function SightReadingPage(props: SightReadingPageProps) {
       const queued = cur.reviewQuestions[nextIndex];
       if (queued) return queued;
       return cur.currentQuestion;
+    }
+    if (lookaheadEnabledRef.current && SINGLE_NOTE_LOOKAHEAD_STAGES.has(stageId)) {
+      const [front, ...rest] = lookaheadQueueRef.current;
+      const nextQ = front ?? generateSightQuestion(stageId, cur.currentQuestion.mistakeKey);
+      const nextQueue = [...rest];
+      while (nextQueue.length < 2) {
+        const seedKey = (nextQueue[nextQueue.length - 1] ?? nextQ).mistakeKey;
+        nextQueue.push(generateSightQuestion(stageId, seedKey));
+      }
+      lookaheadQueueRef.current = nextQueue;
+      setLookaheadQueue(nextQueue);
+      return nextQ;
     }
     return generateSightQuestion(stageId, cur.currentQuestion.mistakeKey);
   };
@@ -520,6 +586,8 @@ export function SightReadingPage(props: SightReadingPageProps) {
     setFlashCorrect(null);
     setStagePickerOpen(false);
     resetQuestionProgress();
+    lookaheadQueueRef.current = [];
+    setLookaheadQueue([]);
     sprintEndsAtRef.current = null;
     const updated = reduceSession(cur, { type: 'START_MISTAKE_REVIEW', nowMs: Date.now() });
     setSession(updated);
@@ -596,13 +664,57 @@ export function SightReadingPage(props: SightReadingPageProps) {
     props.onUpdatePrefs({ hintLevel: next });
   };
 
+  const handleToggleLookahead = () => {
+    audioEngine.unlock();
+    audioEngine.playMechanicalClick('switch');
+    triggerHaptic('tap');
+    const nextEnabled = !lookaheadEnabledRef.current;
+    lookaheadEnabledRef.current = nextEnabled;
+    setLookaheadEnabled(nextEnabled);
+    if (
+      nextEnabled &&
+      SINGLE_NOTE_LOOKAHEAD_STAGES.has(activeStageId) &&
+      !sessionRef.current.isMistakePractice
+    ) {
+      const fresh = createLookaheadQueue(
+        activeStageId,
+        sessionRef.current.currentQuestion.mistakeKey,
+      );
+      lookaheadQueueRef.current = fresh;
+      setLookaheadQueue(fresh);
+    }
+  };
+
   const stage = getSightStage(activeStageId);
   const q = session.currentQuestion;
   const isDualRow = Boolean(stage.supportsDualRowToggle) && props.prefs.dualRowGrandStaff;
+  const isLookaheadStage = SINGLE_NOTE_LOOKAHEAD_STAGES.has(stage.id);
+  const showRegisterMiniMap = REGISTER_MAP_STAGES.has(stage.id);
   const keyboardStartMidi =
     stage.id === 'L7' ? (q.clef === 'bass' ? 48 : 60) : stage.keyboardStartMidi;
+  const keyboardEndMidi = computeKeyboardEndMidi(keyboardStartMidi, stage.keyboardWhiteKeyCount);
 
-  const staffNotes = buildStaffNotes(q, session.phase, phraseCursor, collectedMidis, props.prefs);
+  let upcomingLookahead: SightQuestion[] = [];
+  if (isLookaheadStage && lookaheadEnabled) {
+    if (session.isMistakePractice) {
+      upcomingLookahead = session.reviewQuestions.slice(
+        session.questionIndex + 1,
+        session.questionIndex + 3,
+      );
+    } else {
+      const remaining = Math.max(0, session.totalQuestions - 1 - session.questionIndex);
+      upcomingLookahead = lookaheadQueue.slice(0, Math.min(2, remaining));
+    }
+  }
+
+  const staffNotes = buildStaffNotes(
+    q,
+    session.phase,
+    phraseCursor,
+    collectedMidis,
+    props.prefs,
+    upcomingLookahead,
+  );
   const preferFlatKeyboard =
     stage.id === 'L7' &&
     (q.keySignature === 'F' ||
@@ -644,6 +756,71 @@ export function SightReadingPage(props: SightReadingPageProps) {
     session.phase === 'wrong-retry' && session.wrongFeedback?.wrongMidi !== undefined
       ? [session.wrongFeedback.wrongMidi]
       : undefined;
+
+  let warmupRevealedLetter: Letter | null = null;
+  if (
+    q.kind === 'keyboard-warmup' &&
+    (session.phase === 'wrong-retry' || hintDotMidis.length > 0)
+  ) {
+    warmupRevealedLetter = q.pitches[0]?.letter ?? null;
+  }
+
+  let miniMapActiveMidis: number[] = [];
+  if (showRegisterMiniMap) {
+    if (q.kind === 'chord') {
+      if (collectedMidis.length > 0 || hintDotMidis.length > 0) {
+        miniMapActiveMidis = [...collectedMidis, ...hintDotMidis];
+      } else if (session.phase === 'wrong-retry' && highlightMidis && highlightMidis.length > 0) {
+        miniMapActiveMidis = highlightMidis;
+      }
+    } else if (q.kind === 'phrase') {
+      const playedMidis = q.pitches.slice(0, phraseCursor).map((p) => p.midi);
+      if (playedMidis.length > 0 || hintDotMidis.length > 0) {
+        miniMapActiveMidis = [...playedMidis, ...hintDotMidis];
+      } else if (session.phase === 'wrong-retry' && highlightMidis && highlightMidis.length > 0) {
+        miniMapActiveMidis = highlightMidis;
+      }
+    } else if (hintDotMidis.length > 0) {
+      miniMapActiveMidis = hintDotMidis;
+    } else if (session.phase === 'wrong-retry' && highlightMidis && highlightMidis.length > 0) {
+      miniMapActiveMidis = highlightMidis;
+    }
+  }
+
+  const registerMiniMapLabel =
+    stage.id === 'CHD'
+      ? '三和弦 · 根 / 三 / 五'
+      : stage.id === 'PHR'
+        ? '短句音域定位'
+        : stage.id === 'L7'
+          ? q.clef === 'bass'
+            ? '低音调号音域'
+            : '高音调号音域'
+          : stage.id === 'L2'
+            ? '键盘 C4-C5 · 题区 C4-G4'
+            : stage.id === 'L4'
+              ? '键盘 C3-C4 · 题区 F3-C4'
+              : stage.id === 'L5'
+                ? '低音音域定位'
+                : '高音音域定位';
+
+  let staffWidth: number | undefined;
+  let staffMaxHeight: number | undefined;
+  if (isLookaheadStage) {
+    staffWidth = lookaheadEnabled ? 296 : 266;
+    staffMaxHeight = 172;
+  } else if (stage.id === 'L7') {
+    staffWidth = 266;
+    staffMaxHeight = 172;
+  } else if (stage.id === 'PHR') {
+    staffWidth = 304;
+    staffMaxHeight = 174;
+  } else if (stage.id === 'CHD') {
+    staffWidth = 276;
+    staffMaxHeight = 174;
+  } else if (q.staffMode === 'grand') {
+    staffMaxHeight = 196;
+  }
 
   const labelsFaded =
     props.prefs.hintLevel === 'beginner' &&
@@ -961,9 +1138,10 @@ export function SightReadingPage(props: SightReadingPageProps) {
                   {stage.supportsDualRowToggle && (
                     <button
                       type="button"
-                      class={`lcd-btn ${props.prefs.dualRowGrandStaff ? 'active' : ''}`}
-                      data-testid="sight-dual-toggle"
-                      aria-label="切换单排音级与双排八度键盘"
+                      class={`lcd-btn ${isDualRow ? 'active' : ''}`}
+                      data-testid="toggle-dual-row"
+                      aria-pressed={isDualRow}
+                      aria-label="切换单排键盘与双排键盘"
                       style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
                       onClick={() => {
                         audioEngine.unlock();
@@ -971,7 +1149,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
                         props.onUpdatePrefs({ dualRowGrandStaff: !props.prefs.dualRowGrandStaff });
                       }}
                     >
-                      {props.prefs.dualRowGrandStaff ? '双排八度' : '单排音级'}
+                      {isDualRow ? '双排键盘' : '单排键盘'}
                     </button>
                   )}
 
@@ -1019,16 +1197,31 @@ export function SightReadingPage(props: SightReadingPageProps) {
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  class={`lcd-btn ${props.prefs.hintLevel === 'bare' ? '' : 'active'}`}
-                  data-testid="toggle-hint-level"
-                  aria-label="切换琴键标注等级"
-                  style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px', flexShrink: 0 }}
-                  onClick={handleCycleHintLevel}
-                >
-                  {hintBtnLabel}
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                  {isLookaheadStage && (
+                    <button
+                      type="button"
+                      class={`lcd-btn ${lookaheadEnabled ? 'active' : ''}`}
+                      data-testid="toggle-lookahead"
+                      aria-pressed={lookaheadEnabled}
+                      aria-label="切换预读后续两音"
+                      style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
+                      onClick={handleToggleLookahead}
+                    >
+                      预读
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    class={`lcd-btn ${props.prefs.hintLevel === 'bare' ? '' : 'active'}`}
+                    data-testid="toggle-hint-level"
+                    aria-label="切换琴键标注等级"
+                    style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
+                    onClick={handleCycleHintLevel}
+                  >
+                    {hintBtnLabel}
+                  </button>
+                </div>
               </div>
 
               {/* Main 1-Bit Visual Stage */}
@@ -1042,32 +1235,47 @@ export function SightReadingPage(props: SightReadingPageProps) {
                 }}
               >
                 {q.staffMode === 'none' ? (
-                  <WarmupLcdPrompt question={q} displayMode={props.prefs.displayMode} />
+                  <>
+                    <WarmupLcdPrompt question={q} displayMode={props.prefs.displayMode} />
+                    <BlackGroupDiagram highlightLetter={warmupRevealedLetter} />
+                  </>
                 ) : (
-                  <StaffView
-                    mode={q.staffMode}
-                    notes={staffNotes}
-                    keySignature={q.keySignature}
-                    showAnchorGuides={
-                      props.prefs.hintLevel !== 'bare' &&
-                      (stage.id === 'L1' ||
-                        stage.id === 'L2' ||
-                        stage.id === 'L3' ||
-                        stage.id === 'L4' ||
-                        stage.id === 'L5' ||
-                        stage.id === 'L6')
-                    }
-                    arcBetween={
-                      q.kind === 'interval'
-                        ? {
-                            fromIndex: 0,
-                            toIndex: 1,
-                            label: session.phase === 'wrong-retry' ? q.interval?.nameZh : '?',
-                          }
-                        : undefined
-                    }
-                    ariaLabel={`${stage.title}五线谱`}
-                  />
+                  <>
+                    <StaffView
+                      mode={q.staffMode}
+                      notes={staffNotes}
+                      keySignature={q.keySignature}
+                      width={staffWidth}
+                      maxHeight={staffMaxHeight}
+                      showAnchorGuides={
+                        props.prefs.hintLevel !== 'bare' &&
+                        (stage.id === 'L1' ||
+                          stage.id === 'L2' ||
+                          stage.id === 'L3' ||
+                          stage.id === 'L4' ||
+                          stage.id === 'L5' ||
+                          stage.id === 'L6')
+                      }
+                      arcBetween={
+                        q.kind === 'interval'
+                          ? {
+                              fromIndex: 0,
+                              toIndex: 1,
+                              label: session.phase === 'wrong-retry' ? q.interval?.nameZh : '?',
+                            }
+                          : undefined
+                      }
+                      ariaLabel={`${stage.title}五线谱`}
+                    />
+                    {showRegisterMiniMap && (
+                      <RegisterMiniMap
+                        rangeStartMidi={keyboardStartMidi}
+                        rangeEndMidi={keyboardEndMidi}
+                        activeMidis={miniMapActiveMidis}
+                        label={registerMiniMapLabel}
+                      />
+                    )}
+                  </>
                 )}
 
                 {/* Compact 1-bit interval choices inside LCD for INT */}
@@ -1141,9 +1349,11 @@ export function SightReadingPage(props: SightReadingPageProps) {
                     >
                       {hintDotMidis.length > 0
                         ? '提示音已响 · 橙点标示目标键'
-                        : labelsFaded
-                          ? `连中${session.streak}次 · 键标自动淡出`
-                          : getIdlePromptLine(q)}
+                        : isLookaheadStage && lookaheadEnabled
+                          ? '仅弹框内当前音 · 右侧 2 音为预读'
+                          : labelsFaded
+                            ? `连中${session.streak}次 · 键标自动淡出`
+                            : getIdlePromptLine(q)}
                     </span>
                     <span class="mono tnum" style={{ fontSize: '10px', flexShrink: 0 }}>
                       {session.mode === '60s-sprint' ? `对${session.correctCount}` : `连×${session.streak}`}
@@ -1180,7 +1390,7 @@ export function SightReadingPage(props: SightReadingPageProps) {
           displayMode={props.prefs.displayMode}
           hintLevel={props.prefs.hintLevel}
           labelsFaded={labelsFaded}
-          showBlackGroupGuides={stage.showBlackGroupGuides}
+          showBlackGroupGuides={false}
           highlightMidis={highlightMidis}
           correctMidis={correctMidis}
           wrongMidis={wrongMidis}
@@ -1206,7 +1416,7 @@ function WarmupLcdPrompt(props: {
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '18px 10px',
+        padding: '12px 10px',
         gap: '4px',
       }}
     >
@@ -1214,7 +1424,7 @@ function WarmupLcdPrompt(props: {
         <span
           class="mono"
           style={{
-            fontSize: '54px',
+            fontSize: '48px',
             fontWeight: 900,
             lineHeight: 1,
             letterSpacing: '-0.03em',
@@ -1231,12 +1441,12 @@ function WarmupLcdPrompt(props: {
               color: 'var(--lcd-mid)',
             }}
           >
-            {lbl.secondary}
+            ({lbl.secondary})
           </span>
         )}
       </div>
       <span class="mono" style={{ fontSize: '10px', fontWeight: 700, color: 'var(--lcd-mid)' }}>
-        2黑键左 C · 3黑键左 F
+        找目标白键并按下
       </span>
     </div>
   );
@@ -1335,6 +1545,7 @@ function buildStaffNotes(
   phraseCursor: number,
   collectedMidis: readonly number[],
   prefs: UserPreferences,
+  lookaheadQuestions: readonly SightQuestion[] = [],
 ): StaffNoteInput[] {
   const isWrong = phase === 'wrong-retry';
 
@@ -1390,13 +1601,29 @@ function buildStaffNotes(
     ];
   }
 
+  const primary: StaffNoteInput = {
+    pitches: question.pitches,
+    clef: question.clef,
+    duration: 'quarter',
+    forceAccidental: question.forceAccidental,
+    highlight: isWrong ? 'wrong' : 'active',
+  };
+
+  if (lookaheadQuestions.length === 0) {
+    return [primary];
+  }
+
   return [
-    {
-      pitches: question.pitches,
-      clef: question.clef,
-      duration: 'quarter',
-      forceAccidental: question.forceAccidental,
-      highlight: isWrong ? 'wrong' : 'active',
-    },
+    primary,
+    ...lookaheadQuestions.map(
+      (nq): StaffNoteInput => ({
+        pitches: nq.pitches,
+        clef: nq.clef,
+        duration: 'quarter',
+        forceAccidental:
+          nq.keySignature === question.keySignature ? nq.forceAccidental : undefined,
+        highlight: 'muted',
+      }),
+    ),
   ];
 }

@@ -204,21 +204,23 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
     info.fifths === 0 ? '0 升降' : info.fifths > 0 ? `${info.fifths}#` : `${Math.abs(info.fifths)}b`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+    <div class="cof-root" style={{ display: 'flex', flexDirection: 'column', gap: '7px', flex: 1 }}>
       <div
+        class="cof-top-grid"
         style={{
           display: 'grid',
-          gridTemplateColumns: '164px minmax(0, 1fr)',
+          gridTemplateColumns: '156px minmax(0, 1fr)',
           gap: '8px',
           alignItems: 'center',
         }}
       >
         <svg
+          class="cof-wheel-svg"
           viewBox="0 0 260 260"
           width="100%"
           role="group"
           aria-label="五度圈"
-          style={{ display: 'block', maxWidth: '164px', margin: '0 auto', userSelect: 'none' }}
+          style={{ display: 'block', maxWidth: '156px', margin: '0 auto', userSelect: 'none' }}
         >
           <defs>
             <pattern id="cof-lcd-dither" width="4" height="4" patternUnits="userSpaceOnUse">
@@ -247,7 +249,7 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
                 ? 'url(#cof-lcd-dither)'
                 : '#BEC7B3';
             const outerText = isSelected ? '#CAD2C0' : '#181A17';
-            const innerText = isSelected ? '#CAD2C0' : '#3E453A';
+            const innerText = isSelected ? '#CAD2C0' : '#181A17';
 
             const majorPos = polarToCartesian(CX, CY, (OUTER_R + MID_R) / 2, centerDeg);
             const minorPos = polarToCartesian(CX, CY, (MID_R + INNER_R) / 2, centerDeg);
@@ -296,10 +298,10 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
                 </text>
                 <text
                   x={minorPos.x}
-                  y={minorPos.y + 3.2}
+                  y={minorPos.y + 3.4}
                   text-anchor="middle"
                   font-family="var(--font-mono)"
-                  font-size="8.6"
+                  font-size="9.5"
                   font-weight={isSelected ? '800' : '700'}
                   fill={innerText}
                   style={{ textShadow: 'none' }}
@@ -321,10 +323,10 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
           />
           <text
             x={CX}
-            y={CY - 7}
+            y={CY - 9}
             text-anchor="middle"
             font-family="var(--font-mono)"
-            font-size="14"
+            font-size="15"
             font-weight="800"
             fill="#181A17"
           >
@@ -332,11 +334,11 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
           </text>
           <text
             x={CX}
-            y={CY + 8}
+            y={CY + 6}
             text-anchor="middle"
             font-family="var(--font-mono)"
-            font-size="9.5"
-            font-weight="700"
+            font-size="10.5"
+            font-weight="800"
             fill="#181A17"
           >
             {info.relativeMinor}
@@ -346,9 +348,9 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
             y={CY + 22}
             text-anchor="middle"
             font-family="var(--font-mono)"
-            font-size="8.5"
-            font-weight="700"
-            fill="#4D5448"
+            font-size="10"
+            font-weight="800"
+            fill="#181A17"
           >
             {accShort}
           </text>
@@ -362,7 +364,7 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
             flexDirection: 'column',
             gap: '6px',
             minWidth: 0,
-            padding: '7px 8px',
+            padding: '6px 6px',
           }}
         >
           <div class="row-between" style={{ gap: '4px' }}>
@@ -402,18 +404,32 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
               keySignature={selectedKey}
               notes={[]}
               width={210}
+              maxHeight={76}
               ariaLabel={`${info.nameZh}调号五线谱`}
             />
           </div>
 
           <div class="row-between" style={{ gap: '4px' }}>
-            <span class="mono" style={{ fontSize: '9.5px', color: 'var(--lcd-mid)', fontWeight: 700, whiteSpace: 'nowrap' }}>
-              逆b 顺#
+            <span
+              style={{
+                fontSize: '9px',
+                color: '#181A17',
+                fontWeight: 800,
+                whiteSpace: 'nowrap',
+                background: '#CAD2C0',
+                border: '1px solid rgba(24, 26, 23, 0.45)',
+                borderRadius: '2px',
+                padding: '1px 4px',
+                lineHeight: 1.25,
+                textShadow: 'none',
+              }}
+            >
+              逆降 · 顺升
             </span>
             <button
               type="button"
               class="lcd-btn"
-              style={{ minHeight: '22px', padding: '1px 6px', fontSize: '10px' }}
+              style={{ minHeight: '22px', padding: '1px 5px', fontSize: '9.5px' }}
               onClick={handlePlayScale}
             >
               ▶ 听音阶
@@ -465,6 +481,13 @@ export function CircleOfFifthsView(props: CircleOfFifthsViewProps) {
             </button>
           );
         })}
+      </div>
+
+      <div class="lcd-footer" style={{ fontSize: '10px' }}>
+        <span>外圈大调 · 内圈小调 · 点击试听</span>
+        <span class="mono tnum">
+          {info.id} / {info.relativeMinor}
+        </span>
       </div>
     </div>
   );
