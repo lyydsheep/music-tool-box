@@ -17,6 +17,7 @@ export interface StaffNoteInput {
   clef?: Clef;
   duration?: NoteDuration;
   isRest?: boolean;
+  isPlaceholder?: boolean;
   forceAccidental?: 'sharp' | 'flat' | 'natural' | 'none';
   highlight?: NoteHighlight;
   beamGroup?: number;
@@ -32,6 +33,7 @@ export interface StaffLayoutInput {
   showAnchorGuides?: boolean;
   arcBetween?: { fromIndex: number; toIndex: number; label?: string };
   width?: number;
+  height?: number;
   totalBeats?: number;
   playheadProgress?: number;
   theme?: 'lcd' | 'paper';
@@ -66,8 +68,9 @@ const HIGHLIGHT_COLOR: Record<NoteHighlight, string> = {
   active: '#181A17',
   correct: '#181A17',
   wrong: '#525A4D',
-  muted: '#6E7767',
+  muted: '#66705F',
 };
+const MUTED_NOTE_FILL = '#66705F';
 
 const TREBLE_SHARP_OFFSETS: Record<Letter, number> = { F: 4, C: 1, G: 5, D: 2, A: -1, E: 3, B: 0 };
 const TREBLE_FLAT_OFFSETS: Record<Letter, number> = { B: 0, E: 3, A: -1, D: 2, G: -2, C: 1, F: -3 };
@@ -195,18 +198,46 @@ function resolveDisplayedAccidental(
   return 'natural';
 }
 
+function drawActiveBrackets(ops: DrawOp[], x: number, by1: number, by2: number): void {
+  const bx1 = x - 16;
+  const bx2 = x + 16;
+  const arm = 6;
+  ops.push({ kind: 'line', x1: bx1, y1: by1, x2: bx1 + arm, y2: by1, stroke: INK, strokeWidth: 1.6 });
+  ops.push({ kind: 'line', x1: bx1, y1: by1, x2: bx1, y2: by1 + arm, stroke: INK, strokeWidth: 1.6 });
+  ops.push({ kind: 'line', x1: bx2 - arm, y1: by1, x2: bx2, y2: by1, stroke: INK, strokeWidth: 1.6 });
+  ops.push({ kind: 'line', x1: bx2, y1: by1, x2: bx2, y2: by1 + arm, stroke: INK, strokeWidth: 1.6 });
+  ops.push({ kind: 'line', x1: bx1, y1: by2, x2: bx1 + arm, y2: by2, stroke: INK, strokeWidth: 1.6 });
+  ops.push({ kind: 'line', x1: bx1, y1: by2 - arm, x2: bx1, y2: by2, stroke: INK, strokeWidth: 1.6 });
+  ops.push({ kind: 'line', x1: bx2 - arm, y1: by2, x2: bx2, y2: by2, stroke: INK, strokeWidth: 1.6 });
+  ops.push({ kind: 'line', x1: bx2, y1: by2 - arm, x2: bx2, y2: by2, stroke: INK, strokeWidth: 1.6 });
+}
+
 export function layoutStaff(input: StaffLayoutInput): StaffScene {
   const width = input.width ?? 340;
   const isGrand = input.mode === 'grand';
   const isRhythm = input.mode === 'rhythm';
   const hasAnyLabels = input.notes.some((n) => Boolean(n.label));
-  const height = isGrand ? 220 : isRhythm ? 96 : hasAnyLabels ? 168 : 154;
+  const defaultSingleHeight = hasAnyLabels ? 168 : 154;
+  const height = isGrand
+    ? (input.height ?? 200)
+    : isRhythm
+      ? (input.height ?? 96)
+      : (input.height ?? defaultSingleHeight);
   const ops: DrawOp[] = [];
 
   const leftPad = isGrand ? 22 : 14;
   const rightPad = width - 14;
-  const trebleMidY = isGrand ? 64 : isRhythm ? 50 : 66;
-  const bassMidY = isGrand ? 148 : 66;
+  const trebleMidY = isGrand
+    ? Math.round((height * 58) / 200)
+    : isRhythm
+      ? Math.round(height * 0.52)
+      : input.height !== undefined
+        ? Math.round(66 + (height - defaultSingleHeight) * 0.45)
+        : 66;
+  const bassMidY = isGrand ? Math.round((height * 138) / 200) : trebleMidY;
+  const braceScale = isGrand
+    ? Number((1.24 * ((bassMidY - trebleMidY + 4 * SPACE) / 128)).toFixed(3))
+    : 1.24;
 
   if (isRhythm) {
     ops.push({ kind: 'line', x1: leftPad, y1: trebleMidY, x2: rightPad, y2: trebleMidY, stroke: STAFF_LINE, strokeWidth: 1.4 });
@@ -238,7 +269,7 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
       glyph: 'brace',
       x: leftPad - 8,
       y: (trebleMidY + bassMidY) / 2,
-      scale: 1.32,
+      scale: braceScale,
       fill: INK,
     });
     drawClef(ops, 'treble', leftPad + 18, trebleMidY);
@@ -321,7 +352,8 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
   }
 
   const count = input.notes.length;
-  const usableWidth = Math.max(40, rightPad - 18 - contentStartX);
+  const anchorReserve = input.showAnchorGuides && !isRhythm ? 28 : 0;
+  const usableWidth = Math.max(40, rightPad - 18 - anchorReserve - contentStartX);
   const useBeatLayout =
     input.totalBeats !== undefined &&
     input.totalBeats > 0 &&
@@ -352,23 +384,79 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
     const clef: Clef = item.clef ?? (input.mode === 'bass' ? 'bass' : 'treble');
     const midY = isGrand ? (clef === 'treble' ? trebleMidY : bassMidY) : trebleMidY;
 
-    if (item.highlight === 'active') {
-      const bx1 = x - 16;
-      const bx2 = x + 16;
-      const by1 = midY - (isRhythm ? 24 : 34);
-      const by2 = midY + (isRhythm ? 24 : 34);
-      const arm = 6;
-      ops.push({ kind: 'line', x1: bx1, y1: by1, x2: bx1 + arm, y2: by1, stroke: INK, strokeWidth: 1.6 });
-      ops.push({ kind: 'line', x1: bx1, y1: by1, x2: bx1, y2: by1 + arm, stroke: INK, strokeWidth: 1.6 });
-      ops.push({ kind: 'line', x1: bx2 - arm, y1: by1, x2: bx2, y2: by1, stroke: INK, strokeWidth: 1.6 });
-      ops.push({ kind: 'line', x1: bx2, y1: by1, x2: bx2, y2: by1 + arm, stroke: INK, strokeWidth: 1.6 });
-      ops.push({ kind: 'line', x1: bx1, y1: by2, x2: bx1 + arm, y2: by2, stroke: INK, strokeWidth: 1.6 });
-      ops.push({ kind: 'line', x1: bx1, y1: by2 - arm, x2: bx1, y2: by2, stroke: INK, strokeWidth: 1.6 });
-      ops.push({ kind: 'line', x1: bx2 - arm, y1: by2, x2: bx2, y2: by2, stroke: INK, strokeWidth: 1.6 });
-      ops.push({ kind: 'line', x1: bx2, y1: by2 - arm, x2: bx2, y2: by2, stroke: INK, strokeWidth: 1.6 });
+    if (item.isPlaceholder) {
+      let activeBracketBottomY = 0;
+      if (item.highlight === 'active') {
+        const by1 = Math.max(6, midY - (isRhythm ? 22 : 26));
+        const by2 = Math.min(height - 20, midY + (isRhythm ? 22 : 26));
+        activeBracketBottomY = by2;
+        drawActiveBrackets(ops, x, by1, by2);
+      }
+      const half = 9;
+      const px1 = x - half;
+      const px2 = x + half;
+      const py1 = midY - half;
+      const py2 = midY + half;
+      const boxStrokeW = item.highlight === 'active' ? 1.5 : 1.2;
+      ops.push({
+        kind: 'rect',
+        x: px1 + 0.5,
+        y: py1 + 0.5,
+        width: half * 2 - 1,
+        height: half * 2 - 1,
+        fill: LCD_BG,
+        rx: 1.5,
+      });
+      ops.push({ kind: 'line', x1: px1, y1: py1, x2: px2, y2: py1, stroke: color, strokeWidth: boxStrokeW, dash: [3, 2] });
+      ops.push({ kind: 'line', x1: px2, y1: py1, x2: px2, y2: py2, stroke: color, strokeWidth: boxStrokeW, dash: [3, 2] });
+      ops.push({ kind: 'line', x1: px2, y1: py2, x2: px1, y2: py2, stroke: color, strokeWidth: boxStrokeW, dash: [3, 2] });
+      ops.push({ kind: 'line', x1: px1, y1: py2, x2: px1, y2: py1, stroke: color, strokeWidth: boxStrokeW, dash: [3, 2] });
+      if (item.highlight === 'active') {
+        ops.push({
+          kind: 'text',
+          x,
+          y: midY + 4.5,
+          text: '?',
+          fill: INK,
+          fontSize: 12,
+          fontWeight: 800,
+          anchor: 'middle',
+        });
+      } else {
+        ops.push({
+          kind: 'circle',
+          cx: x,
+          cy: midY,
+          r: 2,
+          fill: color,
+        });
+      }
+      noteAnchors.push({ x, y: midY });
+      if (item.label) {
+        const bracketClearY = activeBracketBottomY > 0 ? activeBracketBottomY + 13 : 0;
+        const labelY = Math.min(height - 6, Math.max(midY + (isRhythm ? 28 : 44), bracketClearY));
+        ops.push({
+          kind: 'text',
+          x,
+          y: labelY,
+          text: item.label,
+          fill: color,
+          fontSize: 11,
+          fontWeight: 600,
+          anchor: 'middle',
+        });
+      }
+      continue;
     }
 
     if (item.isRest) {
+      let activeBracketBottomY = 0;
+      if (item.highlight === 'active') {
+        const by1 = Math.max(6, midY - (isRhythm ? 22 : 26));
+        const by2 = Math.min(height - 20, midY + (isRhythm ? 22 : 26));
+        activeBracketBottomY = by2;
+        drawActiveBrackets(ops, x, by1, by2);
+      }
       if (duration === 'whole') {
         ops.push({ kind: 'rect', x: x - 6, y: midY - (isRhythm ? 0 : SPACE), width: 12, height: 5, fill: color });
       } else if (duration === 'half' || duration === 'dotted-half') {
@@ -380,10 +468,12 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
       }
       noteAnchors.push({ x, y: midY });
       if (item.label) {
+        const bracketClearY = activeBracketBottomY > 0 ? activeBracketBottomY + 13 : 0;
+        const labelY = Math.min(height - 6, Math.max(midY + (isRhythm ? 28 : 44), bracketClearY));
         ops.push({
           kind: 'text',
           x,
-          y: midY + (isRhythm ? 28 : 44),
+          y: labelY,
           text: item.label,
           fill: color,
           fontSize: 11,
@@ -404,6 +494,20 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
 
     const ys = offsets.map((o) => midY - o * HALF_SPACE);
     noteAnchors.push({ x, y: ys[0] ?? midY });
+
+    let activeBracketBottomY = 0;
+    if (item.highlight === 'active') {
+      const minNoteY = ys.length > 0 ? Math.min(...ys) : midY;
+      const maxNoteY = ys.length > 0 ? Math.max(...ys) : midY;
+      const by1 = isRhythm
+        ? Math.max(6, midY - 22)
+        : Math.max(6, Math.min(midY - 26, minNoteY - 16));
+      const by2 = isRhythm
+        ? Math.min(height - 20, midY + 22)
+        : Math.min(height - 20, Math.max(midY + 26, maxNoteY + 14));
+      activeBracketBottomY = by2;
+      drawActiveBrackets(ops, x, by1, by2);
+    }
 
     const isHollow = duration === 'whole' || duration === 'half' || duration === 'dotted-half';
     const isDotted = duration === 'dotted-half' || duration === 'dotted-quarter';
@@ -431,6 +535,12 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
         }
       }
 
+      const isMuted = item.highlight === 'muted';
+      const isWrong = item.highlight === 'wrong';
+      const headFill = isHollow || isWrong ? LCD_BG : isMuted ? MUTED_NOTE_FILL : color;
+      const headStroke = isMuted ? color : isHollow || isWrong ? INK : undefined;
+      const headStrokeWidth = isMuted ? (isHollow ? 1.8 : 1.0) : isHollow || isWrong ? 2.1 : undefined;
+
       ops.push({
         kind: 'ellipse',
         cx: headX,
@@ -438,9 +548,9 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
         rx: duration === 'whole' ? 7.6 : 6.8,
         ry: 5.1,
         rotate: duration === 'whole' ? 0 : -18,
-        fill: isHollow || item.highlight === 'wrong' ? LCD_BG : color,
-        stroke: isHollow || item.highlight === 'wrong' ? INK : undefined,
-        strokeWidth: isHollow || item.highlight === 'wrong' ? 2.1 : undefined,
+        fill: headFill,
+        stroke: headStroke,
+        strokeWidth: headStrokeWidth,
       });
 
       if (isDotted) {
@@ -496,9 +606,10 @@ export function layoutStaff(input: StaffLayoutInput): StaffScene {
       const lowestNoteY = Math.max(...ys, midY);
       const guideClearY = c4GuideY !== undefined && !isGrand ? c4GuideY + 18 : 0;
       const stemClearY = downwardStemTipY > 0 ? downwardStemTipY + 15 : 0;
+      const bracketClearY = activeBracketBottomY > 0 ? activeBracketBottomY + 13 : 0;
       const labelY = Math.min(
         height - 6,
-        Math.max(midY + (isRhythm ? 28 : 44), lowestNoteY + 19, stemClearY, guideClearY),
+        Math.max(midY + (isRhythm ? 28 : 44), lowestNoteY + 19, stemClearY, guideClearY, bracketClearY),
       );
       ops.push({
         kind: 'text',

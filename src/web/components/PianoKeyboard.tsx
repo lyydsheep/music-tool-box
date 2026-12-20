@@ -1,4 +1,4 @@
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   KeyboardLayoutMode,
   KeyRect,
@@ -31,7 +31,32 @@ function bottomRoundedRectPath(x: number, y: number, w: number, h: number, r: nu
   return `M${x} ${y} H${x + w} V${y + h - r} Q${x + w} ${y + h} ${x + w - r} ${y + h} H${x + r} Q${x} ${y + h} ${x} ${y + h - r} Z`;
 }
 
+function useCompactHeight(): boolean {
+  const [isCompactH, setIsCompactH] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(max-height: 700px)').matches;
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-height: 700px)');
+    const onChange = (e: MediaQueryListEvent) => setIsCompactH(e.matches);
+    setIsCompactH(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  return isCompactH;
+}
+
 export function PianoKeyboard(props: PianoKeyboardProps) {
+  const isCompactH = useCompactHeight();
   const geom = buildKeyboardLayout({
     startMidi: props.startMidi ?? 60,
     whiteKeyCount: props.whiteKeyCount ?? 8,
@@ -96,9 +121,11 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
   const blackKeys = geom.keys.filter((k) => k.isBlack);
 
   const viewW = 320;
-  const viewH = geom.rows === 2 ? 228 : 148;
+  const viewH = geom.rows === 2 ? (isCompactH ? 168 : 198) : isCompactH ? 128 : 172;
   const sx = viewW / geom.width;
   const sy = viewH / geom.height;
+  const isDualRow = geom.rows === 2;
+  const showCOctave = whiteKeys.length > 8 || isDualRow;
 
   const keyFill = (key: KeyRect): string => {
     const isPressed = pressedMidis.includes(key.midi);
@@ -182,14 +209,91 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
           const h = key.height * sy;
           const cx = x + w / 2;
           const isPressed = pressedMidis.includes(key.midi);
-          const lbl = formatPitchLabel(key.pitch, props.displayMode);
+          const rawLbl = formatPitchLabel(key.pitch, props.displayMode);
+          const isOctaveC = key.pitch.letter === 'C' && showCOctave;
+          const lbl = isOctaveC
+            ? props.displayMode === 'solfege'
+              ? { primary: rawLbl.primary, secondary: key.pitch.name }
+              : { primary: key.pitch.name, secondary: rawLbl.secondary }
+            : rawLbl;
           const finger = props.fingerLabels?.[key.midi];
           const showText = props.hintLevel === 'beginner';
+          const showGuidedCOctave = props.hintLevel === 'guided' && isOctaveC;
           const hasOrangeDot =
             props.dotMidis?.includes(key.midi) ||
             props.highlightMidis?.includes(key.midi) ||
             (key.isMiddleC && props.hintLevel === 'guided' && !finger);
-          const compact = geom.rows === 2 || whiteKeys.length > 8;
+          const compact = isDualRow || whiteKeys.length > 8;
+          const dotY = isDualRow
+            ? y + h - (isCompactH ? 23.5 : 27.5)
+            : y + h - (isCompactH ? 34 : 43);
+          const dotR = isDualRow
+            ? isCompactH
+              ? '2.4'
+              : '2.8'
+            : isCompactH
+              ? compact
+                ? '2.9'
+                : '3.2'
+              : compact
+                ? '3.4'
+                : '4';
+          const fingerCy = isDualRow
+            ? y + h * (isCompactH ? 0.72 : 0.7)
+            : y + h * 0.72;
+          const fingerR = isDualRow
+            ? isCompactH
+              ? 5.8
+              : 6.6
+            : isCompactH
+              ? compact
+                ? 7.2
+                : 8.0
+              : compact
+                ? 8.8
+                : 9.8;
+          const primaryY =
+            y +
+            h -
+            (lbl.secondary
+              ? isDualRow
+                ? isCompactH
+                  ? 11.8
+                  : 13.8
+                : isCompactH
+                  ? 16.5
+                  : 21
+              : isDualRow
+                ? isCompactH
+                  ? 8.2
+                  : 9.5
+                : isCompactH
+                  ? 10
+                  : 12.5);
+          const secondaryY =
+            y + h - (isDualRow ? (isCompactH ? 4.2 : 5.2) : isCompactH ? 5.5 : 7.5);
+          const primaryFontSize = isDualRow
+            ? isCompactH
+              ? '8.6'
+              : '9.6'
+            : isCompactH
+              ? compact
+                ? '9.6'
+                : '11.4'
+              : compact
+                ? '10.6'
+                : '12.8';
+          const secondaryFontSize = isDualRow
+            ? isCompactH
+              ? '6.8'
+              : '7.4'
+            : isCompactH
+              ? compact
+                ? '7.4'
+                : '8.0'
+              : compact
+                ? '8.2'
+                : '9';
           return (
             <g
               key={`w-${key.row}-${key.midi}`}
@@ -204,20 +308,27 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
                 stroke-width="1"
               />
               {hasOrangeDot && !finger && (
-                <circle
-                  cx={cx}
-                  cy={y + h - (compact ? 29 : 36)}
-                  r={compact ? '3.1' : '3.8'}
-                  fill="#E85222"
-                />
+                <circle cx={cx} cy={dotY} r={dotR} fill="#E85222" />
               )}
               {finger && (
                 <g>
-                  <circle cx={cx} cy={y + h * 0.67} r={compact ? '8.5' : '9.8'} fill="#181A17" />
+                  <circle cx={cx} cy={fingerCy} r={fingerR} fill="#181A17" />
                   <text
                     x={cx}
-                    y={y + h * 0.67 + 3.6}
-                    font-size={compact ? '9.5' : '10.5'}
+                    y={fingerCy + (isDualRow ? (isCompactH ? 2.6 : 3.0) : isCompactH ? 3.0 : 3.6)}
+                    font-size={
+                      isDualRow
+                        ? isCompactH
+                          ? '7.8'
+                          : '8.5'
+                        : isCompactH
+                          ? compact
+                            ? '8.6'
+                            : '9.4'
+                          : compact
+                            ? '9.5'
+                            : '10.5'
+                    }
                     font-weight="700"
                     fill="#F7F5EE"
                     text-anchor="middle"
@@ -230,8 +341,8 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
                 <g opacity={labelOpacity}>
                   <text
                     x={cx}
-                    y={y + h - (lbl.secondary ? (compact ? 16 : 19) : 10)}
-                    font-size={compact ? '10.5' : '12.5'}
+                    y={primaryY}
+                    font-size={primaryFontSize}
                     font-weight="800"
                     fill="#181A17"
                     text-anchor="middle"
@@ -241,8 +352,8 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
                   {lbl.secondary && (
                     <text
                       x={cx}
-                      y={y + h - 6.5}
-                      font-size={compact ? '8' : '8.8'}
+                      y={secondaryY}
+                      font-size={secondaryFontSize}
                       font-weight="600"
                       fill="#5A5E56"
                       text-anchor="middle"
@@ -251,6 +362,19 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
                     </text>
                   )}
                 </g>
+              )}
+              {showGuidedCOctave && (
+                <text
+                  x={cx}
+                  y={y + h - (isDualRow ? (isCompactH ? 5.5 : 7) : isCompactH ? 7.5 : 10)}
+                  font-size={isDualRow ? (isCompactH ? '7.4' : '8.0') : isCompactH ? '8.4' : '9.2'}
+                  font-weight="700"
+                  fill="#4D5448"
+                  opacity={labelOpacity}
+                  text-anchor="middle"
+                >
+                  {key.pitch.name}
+                </text>
               )}
             </g>
           );
@@ -266,7 +390,7 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
           const finger = props.fingerLabels?.[key.midi];
           const hasOrangeDot =
             props.dotMidis?.includes(key.midi) || props.highlightMidis?.includes(key.midi);
-          const compact = geom.rows === 2 || whiteKeys.length > 8;
+          const compact = isDualRow || whiteKeys.length > 8;
           return (
             <g
               key={`b-${key.row}-${key.midi}`}
@@ -289,13 +413,18 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
                 stroke-width="1"
               />
               {hasOrangeDot && !finger && (
-                <circle cx={cx} cy={y + h - 18} r="2.8" fill="#E85222" />
+                <circle
+                  cx={cx}
+                  cy={y + h - (isDualRow ? (isCompactH ? 15 : 18) : isCompactH ? 18 : 22)}
+                  r={isDualRow ? (isCompactH ? '2.2' : '2.6') : isCompactH ? '2.6' : '3'}
+                  fill="#E85222"
+                />
               )}
               {finger && (
                 <text
                   x={cx}
-                  y={y + h - 8}
-                  font-size={compact ? '9' : '10'}
+                  y={y + h - (isDualRow ? (isCompactH ? 5.5 : 7) : isCompactH ? 7 : 9)}
+                  font-size={isDualRow ? (isCompactH ? '8.0' : '8.8') : compact ? '9.0' : '10'}
                   font-weight="700"
                   fill="#FDE047"
                   text-anchor="middle"
@@ -306,8 +435,20 @@ export function PianoKeyboard(props: PianoKeyboardProps) {
               {props.hintLevel === 'beginner' && !finger && (
                 <text
                   x={cx}
-                  y={y + h - 8}
-                  font-size={compact ? '7.5' : '8.2'}
+                  y={y + h - (isDualRow ? (isCompactH ? 5.5 : 7) : isCompactH ? 7 : 9)}
+                  font-size={
+                    isDualRow
+                      ? isCompactH
+                        ? '6.6'
+                        : '7.2'
+                      : isCompactH
+                        ? compact
+                          ? '7.2'
+                          : '7.8'
+                        : compact
+                          ? '7.8'
+                          : '8.6'
+                  }
                   font-weight="700"
                   fill="#C4C9D0"
                   opacity={labelOpacity}

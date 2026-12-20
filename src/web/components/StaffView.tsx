@@ -4,10 +4,19 @@ import { StaffLayoutInput, layoutStaff } from '../../core/engraving/staffLayout'
 export interface StaffViewProps extends StaffLayoutInput {
   className?: string;
   ariaLabel?: string;
+  maxHeight?: number | string;
 }
 
 export function StaffView(props: StaffViewProps) {
   const scene = layoutStaff(props);
+  const resolvedMaxHeight =
+    props.maxHeight !== undefined
+      ? typeof props.maxHeight === 'number'
+        ? `${props.maxHeight}px`
+        : props.maxHeight
+      : props.mode === 'grand'
+        ? '205px'
+        : '185px';
   return (
     <svg
       class={props.className}
@@ -15,7 +24,7 @@ export function StaffView(props: StaffViewProps) {
       width="100%"
       role="img"
       aria-label={props.ariaLabel ?? '五线谱'}
-      style={{ display: 'block', maxHeight: props.mode === 'grand' ? '220px' : '150px' }}
+      style={{ display: 'block', maxHeight: resolvedMaxHeight }}
     >
       {scene.ops.map((op, idx) => {
         switch (op.kind) {

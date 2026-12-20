@@ -138,17 +138,19 @@ button {
   }
 }
 
-/* Top cartridge-slot seam */
+/* Top cartridge-slot recessed chamfer */
 .pk-cart-seam {
   position: absolute;
   top: 0;
   left: 50%;
   transform: translateX(-50%);
-  width: 132px;
-  height: 5px;
-  border-radius: 0 0 5px 5px;
-  background: linear-gradient(180deg, #52575e 0%, #8e949c 100%);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.65);
+  width: 120px;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: linear-gradient(180deg, #6e747c 0%, #9ea4ac 100%);
+  opacity: 0.45;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+  pointer-events: none;
 }
 
 /* Exposed CNC corner screws */
@@ -416,6 +418,30 @@ button {
   background-size: 4px 4px;
 }
 
+.lcd-widget-box {
+  border: 1.5px solid var(--lcd-ink);
+  border-radius: 3px;
+  padding: 5px 7px;
+  background: var(--lcd-bg);
+  color: var(--lcd-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lcd-widget-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--lcd-ink);
+  line-height: 1.2;
+}
+
 .lcd-subtabs {
   display: flex;
   gap: 4px;
@@ -673,7 +699,7 @@ button {
 }
 
 .pk-drum-pad {
-  min-height: 128px;
+  min-height: clamp(128px, 21.8dvh, 178px);
   border-radius: 10px;
   background: radial-gradient(circle at 50% 42%, #2c3038 0%, #1f2228 100%);
   border: 1.5px solid #393e48;
@@ -732,7 +758,7 @@ button {
 }
 
 .pk-hw-switch {
-  min-height: 92px;
+  min-height: clamp(92px, 20.5dvh, 168px);
   border-radius: 9px;
   padding: 10px 8px;
   background: linear-gradient(180deg, #f4f1ea 0%, #e4dfd2 100%);
@@ -749,6 +775,10 @@ button {
   gap: 4px;
   font-weight: 800;
   transition: transform 0.06s, box-shadow 0.06s, background 0.1s;
+}
+
+.pk-switch-grid.cols-4 .pk-hw-switch {
+  min-height: clamp(64px, 10.2dvh, 84px);
 }
 
 .pk-hw-switch:active {
@@ -828,4 +858,99 @@ button {
 
 .ear-shake {
   animation: earShake 0.2s ease-in-out;
+}
+
+@media (pointer: coarse) {
+  .desktop-kbd-hint {
+    display: none !important;
+  }
+}
+
+@media (max-height: 700px) {
+  .pk-chassis {
+    gap: 5px;
+    padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .pk-header {
+    padding: 0 10px;
+  }
+
+  .pk-screw {
+    width: 6px;
+    height: 6px;
+  }
+
+  .pk-screw::after {
+    top: 2.5px;
+  }
+
+  .pk-screw.tl,
+  .pk-screw.tr {
+    top: 5px;
+  }
+
+  .pk-screw.bl,
+  .pk-screw.br {
+    bottom: 5px;
+  }
+
+  .pk-cart-key {
+    height: 30px;
+    font-size: 12px;
+  }
+
+  .pk-screen-well {
+    padding: 5px 7px 6px;
+    gap: 3px;
+  }
+
+  .pk-lcd {
+    min-height: 196px;
+    padding: 5px 7px;
+    gap: 4px;
+  }
+
+  .pk-lcd svg[aria-label*="五线谱"] {
+    max-height: 126px !important;
+  }
+
+  .cof-root {
+    gap: 4px !important;
+  }
+
+  .cof-top-grid {
+    grid-template-columns: 132px minmax(0, 1fr) !important;
+    gap: 6px !important;
+  }
+
+  .cof-wheel-svg {
+    max-width: 132px !important;
+    max-height: 132px !important;
+  }
+
+  .cof-root [data-testid="cof-detail-card"] {
+    gap: 3px !important;
+    padding: 4px 5px !important;
+  }
+
+  .cof-root [data-testid="cof-detail-card"] svg[aria-label*="五线谱"] {
+    max-height: 58px !important;
+  }
+
+  .pk-control-strip {
+    gap: 4px;
+    padding: 0 2px;
+  }
+
+  .pk-rocker,
+  .pk-orange-btn,
+  .pk-mute-wrap {
+    height: 32px;
+  }
+
+  .pk-lower-deck {
+    padding: 5px 6px 6px;
+    gap: 3px;
+  }
 }
